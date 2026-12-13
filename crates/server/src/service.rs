@@ -84,6 +84,8 @@ impl Service {
 
     fn execute(&self, command: Command) -> Result<Reply, Failure> {
         match command {
+            Command::Visit { path } => self.workspace.visit(&self.root, &path),
+            Command::ForgetVisits => self.workspace.forget_visits(),
             Command::ClearJobs => {
                 self.jobs.clear()?;
                 Ok(Reply::Done)
@@ -209,6 +211,8 @@ impl Service {
                 "download",
                 "workspace_persistence",
                 "indexed_search",
+                "native_ranking",
+                "visit_history",
                 "directory_watches",
                 "thumbnails",
                 "markdown_preview",
@@ -270,6 +274,11 @@ impl Service {
     fn index_status(&self) -> Result<Reply, Failure> {
         let status = self.workspace.index(&self.root)?.status();
         Ok(Reply::IndexStatus(arke_protocol::IndexStatus {
+            source: if status.live {
+                arke_protocol::IndexSource::Journal
+            } else {
+                arke_protocol::IndexSource::Watching
+            },
             count: status.count,
             building: status.scanning.is_some(),
             scanned: status.scanning.unwrap_or(0),
@@ -285,10 +294,28 @@ impl Service {
                 "Use recursive search for file contents",
             ));
         }
-        let entries = self
-            .workspace
-            .index(&self.root)?
-            .search(&query, clock(), 1000, hidden)
+        let clock = clock();
+        let parsed = Query::parse(&query, clock);
+        let index = self.workspace.index(&self.root)?;
+        let history = self.workspace.frecency();
+        let extra = history.as_ref().map_or_else(Vec::new, |snapshot| {
+            index.frecent_hits(
+                &query,
+                clock,
+                arke_core::index_query::NameMatch::Any,
+                hidden,
+                snapshot,
+                64,
+            )
+        });
+        let hits = arke_core::rank::merge(
+            index.search(&query, clock, 1000, hidden),
+            extra,
+            &parsed,
+            &arke_core::rank::RankSignals::new(history, None, &[]),
+            1000,
+        );
+        let entries = hits
             .iter()
             .filter_map(|hit| {
                 self.root

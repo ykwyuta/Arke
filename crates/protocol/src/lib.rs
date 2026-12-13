@@ -35,6 +35,13 @@ pub struct Request {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Command {
+    /// Record a user opening a local file or visiting a local folder.
+    Visit {
+        /// Export-relative location.
+        path: String,
+    },
+    /// Clear stored file/folder visit weights.
+    ForgetVisits,
     /// Forget completed operation history and its undo metadata; active jobs prevent clearing.
     ClearJobs,
     /// Compute a checksum with the shared native pipeline.

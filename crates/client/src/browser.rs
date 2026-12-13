@@ -283,15 +283,18 @@ impl Browser {
         cx.notify();
     }
 
-    fn load(&mut self, tab: usize, pane: usize, cx: &mut Context<Self>) {
-        self.load_generation += 1;
-        let state = &mut self.tabs[tab].panes[pane];
-        state.generation = self.load_generation;
-        let generation = state.generation;
+    fn browse_command(
+        &self,
+        tab: usize,
+        pane: usize,
+        cx: &Context<Self>,
+    ) -> (String, bool, Command) {
+        let state = &self.tabs[tab].panes[pane];
         let query = state.search_input.read(cx).text().to_owned();
         let path = state.listing.path.clone();
         let recursive = !query.is_empty() && (state.recursive || query.contains("content:"));
-        let command = if self.indexed && !query.is_empty() {
+        let indexed = self.indexed && !query.is_empty();
+        let command = if indexed {
             Command::IndexedSearch {
                 query,
                 hidden: self.preferences.view.hidden,
@@ -309,6 +312,15 @@ impl Browser {
                 options: self.preferences.view.clone(),
             }
         };
+        (path, indexed, command)
+    }
+
+    fn load(&mut self, tab: usize, pane: usize, cx: &mut Context<Self>) {
+        self.load_generation += 1;
+        let state = &mut self.tabs[tab].panes[pane];
+        state.generation = self.load_generation;
+        let generation = state.generation;
+        let (path, indexed, command) = self.browse_command(tab, pane, cx);
         let remote = Rc::clone(&self.remote);
         cx.spawn(async move |this, cx| {
             // Native inputs can emit several changes during IME composition; only send the latest.
@@ -351,7 +363,10 @@ impl Browser {
                     return;
                 }
                 match result {
-                    Ok(Reply::Listing(listing)) => {
+                    Ok(Reply::Listing(mut listing)) => {
+                        if indexed {
+                            listing.path.clone_from(&path);
+                        }
                         state.selected.retain_visible(&listing.entries);
                         state.listing = Rc::new(listing);
                         if let Some(name) = state.reveal.take()
@@ -452,6 +467,9 @@ impl Browser {
     }
 
     fn navigate(&mut self, path: String, remember: bool, cx: &mut Context<Self>) {
+        if remember {
+            self.record_visit(path.clone(), cx);
+        }
         let pane = &mut self.tabs[self.tab].panes[self.active];
         Rc::make_mut(&mut pane.listing).path.clone_from(&path);
         Rc::make_mut(&mut pane.listing).entries.clear();
@@ -619,6 +637,7 @@ impl Browser {
             self.navigate(item.path, true, cx);
             return;
         }
+        self.record_visit(item.path.clone(), cx);
         self.preview_generation += 1;
         let generation = self.preview_generation;
         let remote = Rc::clone(&self.remote);

@@ -91,6 +91,16 @@ pub struct SavedWorkspace {
     /// Tabs in display order.
     pub tabs: Vec<SavedTab>,
 }
+/// Whether opened local items contribute to the original search ranking.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryMode {
+    /// Keep bounded, decaying visit weights.
+    #[default]
+    Remember,
+    /// Do not record or rank by visits.
+    Disabled,
+}
 /// Browser preferences persisted by the service.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -111,10 +121,25 @@ pub struct Preferences {
     pub session: Vec<SavedTab>,
     /// Recent location/name searches.
     pub history: Vec<String>,
+    /// Whether local file/folder visits are remembered for search ranking.
+    pub visit_history: HistoryMode,
+}
+/// The change source actually active in the original index service.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexSource {
+    /// Native directory watches, with scanning as the fallback.
+    #[default]
+    Watching,
+    /// The host journal is following live changes after replaying missed events.
+    Journal,
 }
 /// Indexing status from the original index service.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct IndexStatus {
+    /// Whether journal replay and live following are active.
+    #[serde(default)]
+    pub source: IndexSource,
     /// Searchable entries.
     pub count: Option<usize>,
     /// Building a replacement.

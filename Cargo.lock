@@ -533,6 +533,7 @@ dependencies = [
  "anyhow",
  "arke-core",
  "arke-formats",
+ "arke-indexd",
  "arke-platform",
  "arke-protocol",
  "arke-remote",

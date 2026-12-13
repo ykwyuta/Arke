@@ -14,6 +14,7 @@ pub(crate) struct Workspace {
     state: Option<PathBuf>,
     preferences: Mutex<Preferences>,
     index: Mutex<Option<Arc<IndexService>>>,
+    history: crate::history::History,
 }
 fn failure(error: impl std::fmt::Display) -> Failure {
     Failure::new("state", error.to_string())
@@ -35,6 +36,7 @@ impl Workspace {
             state: state.map(Path::to_path_buf),
             preferences: Mutex::new(preferences),
             index: Mutex::default(),
+            history: crate::history::History::new(state)?,
         })
     }
     pub(crate) fn preferences(&self, value: Option<Preferences>) -> Result<Reply, Failure> {
@@ -68,6 +70,25 @@ impl Workspace {
         }
         Ok(Reply::Preferences(self.preferences.lock().clone()))
     }
+    pub(crate) fn visit(&self, root: &Root, path: &str) -> Result<Reply, Failure> {
+        use arke_core::Fs as _;
+        let local = root.resolve(path, false).map_err(failure)?;
+        if self.preferences.lock().visit_history == arke_protocol::HistoryMode::Remember {
+            let entry = root.stat(&local).map_err(failure)?;
+            self.history
+                .record(&local, entry.is_dir_like())
+                .map_err(failure)?;
+        }
+        Ok(Reply::Done)
+    }
+    pub(crate) fn forget_visits(&self) -> Result<Reply, Failure> {
+        self.history.clear().map_err(failure)?;
+        Ok(Reply::Done)
+    }
+    pub(crate) fn frecency(&self) -> Option<Arc<arke_core::frecency::FrecencySnapshot>> {
+        (self.preferences.lock().visit_history == arke_protocol::HistoryMode::Remember)
+            .then(|| self.history.snapshot())
+    }
     pub(crate) fn index(&self, root: &Arc<Root>) -> Result<Arc<IndexService>, Failure> {
         let mut index = self.index.lock();
         if let Some(index) = index.as_ref() {
@@ -82,7 +103,10 @@ impl Workspace {
                 threads: 4,
                 thread_init: Arc::new(|| {}),
                 refresh_after: Duration::from_hours(24),
-                journal: None,
+                journal: arke_indexd::client::installed().then(|| {
+                    Arc::new(arke_indexd::client::ServiceJournal::new())
+                        as Arc<dyn arke_core::journal::Journal>
+                }),
                 can_build: Arc::new(|| true),
                 skip_build_dirs: true,
                 passive: false,

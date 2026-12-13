@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 arke-core.workspace = true
+arke-indexd.workspace = true
 arke-platform.workspace = true
 arke-remote.workspace = true
 arke-types.workspace = true

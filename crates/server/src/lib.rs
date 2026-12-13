@@ -1,6 +1,7 @@
 //! Native service boundary for browser and other remote clients.
 mod archive_ops;
 mod connections;
+mod history;
 mod jobs;
 mod media;
 mod plans;

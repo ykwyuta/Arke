@@ -69,6 +69,67 @@ impl Browser {
         })
         .detach();
     }
+    pub(super) fn record_visit(&self, path: String, cx: &mut Context<Self>) {
+        if path.starts_with("remote://")
+            || self.preferences.visit_history == arke_protocol::HistoryMode::Disabled
+        {
+            return;
+        }
+        let remote = Rc::clone(&self.remote);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = remote.execute(Command::Visit { path }).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.message = error.message;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+    fn history_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .child(
+                Button::new(
+                    "visit-history",
+                    if self.preferences.visit_history == arke_protocol::HistoryMode::Remember {
+                        "Remember opened files: on"
+                    } else {
+                        "Remember opened files: off"
+                    },
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.preferences.visit_history =
+                        if this.preferences.visit_history == arke_protocol::HistoryMode::Remember {
+                            arke_protocol::HistoryMode::Disabled
+                        } else {
+                            arke_protocol::HistoryMode::Remember
+                        };
+                    this.save_state(cx);
+                    cx.notify();
+                })),
+            )
+            .child(
+                Button::new("forget-visits", "Clear opened-file history").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let remote = Rc::clone(&this.remote);
+                        cx.spawn(async move |this, cx| {
+                            let reply = remote.execute(Command::ForgetVisits).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.message = match reply {
+                                    Err(error) => error.message,
+                                    _ => "Opened-file history cleared".into(),
+                                };
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    },
+                )),
+            )
+    }
     fn session(&self) -> Vec<SavedTab> {
         self.tabs
             .iter()
@@ -417,11 +478,17 @@ impl Browser {
                             }),
                     ),
             )
+            .child(self.history_controls(cx))
             .when_some(self.index_status.as_ref(), |view, status| {
                 view.child(format!(
-                    "Index: {} searchable · {} scanned{}{}",
+                    "Index: {} searchable · {} scanned{}{}{}",
                     status.count.unwrap_or(0),
                     status.scanned,
+                    if status.source == arke_protocol::IndexSource::Journal {
+                        " · live journal"
+                    } else {
+                        ""
+                    },
                     if status.building { " · building" } else { "" },
                     if status.partial {
                         " · partial watch coverage"

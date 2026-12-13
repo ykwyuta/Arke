@@ -563,3 +563,83 @@ fn operation_history_can_be_reviewed_and_cleared_without_removing_files() {
     assert!(matches!(call(&service, Command::Jobs).unwrap(), Reply::Jobs(jobs) if jobs.is_empty()));
     assert!(root.path().join("history.txt").is_file());
 }
+
+#[test]
+fn native_history_ranking_persists_can_be_disabled_and_can_be_forgotten() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    for folder in ["a", "b"] {
+        std::fs::create_dir(root.path().join(folder)).unwrap();
+        std::fs::write(root.path().join(folder).join("report.txt"), "report").unwrap();
+    }
+    let service = Service::with_state(root.path(), Some(state.path())).unwrap();
+    wait(
+        || matches!(call(&service, Command::IndexStatus).unwrap(), Reply::IndexStatus(s) if s.count.is_some() && !s.building),
+    );
+    let results = |service: &Service| {
+        let Reply::Listing(listing) = call(
+            service,
+            Command::IndexedSearch {
+                query: "report.txt".into(),
+                hidden: false,
+            },
+        )
+        .unwrap() else {
+            panic!("search")
+        };
+        listing
+            .entries
+            .into_iter()
+            .map(|e| e.path)
+            .collect::<Vec<_>>()
+    };
+    let original = results(&service);
+    assert_eq!(original.len(), 2);
+    let chosen = original[1].clone();
+    call(
+        &service,
+        Command::Visit {
+            path: chosen.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(results(&service)[0], chosen);
+    assert!(
+        call(
+            &service,
+            Command::Visit {
+                path: "../outside".into()
+            }
+        )
+        .is_err()
+    );
+    drop(service);
+    let service = Service::with_state(root.path(), Some(state.path())).unwrap();
+    wait(
+        || matches!(call(&service, Command::IndexStatus).unwrap(), Reply::IndexStatus(s) if s.count.is_some() && !s.building),
+    );
+    assert_eq!(results(&service)[0], chosen);
+    let Reply::Preferences(mut preferences) = call(&service, Command::Preferences(None)).unwrap()
+    else {
+        panic!("preferences")
+    };
+    preferences.visit_history = arke_protocol::HistoryMode::Disabled;
+    call(&service, Command::Preferences(Some(preferences.clone()))).unwrap();
+    assert_eq!(results(&service), original);
+    call(
+        &service,
+        Command::Visit {
+            path: original[0].clone(),
+        },
+    )
+    .unwrap();
+    preferences.visit_history = arke_protocol::HistoryMode::Remember;
+    call(&service, Command::Preferences(Some(preferences))).unwrap();
+    assert_eq!(results(&service)[0], chosen);
+    call(&service, Command::ForgetVisits).unwrap();
+    assert_eq!(results(&service), original);
+    assert_eq!(
+        std::fs::read_to_string(state.path().join("visits.json")).unwrap(),
+        "[]"
+    );
+}
