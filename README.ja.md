@@ -197,3 +197,15 @@ Arke は [阮一峰のテック週刊 #420](https://www.ruanyifeng.com/blog/2026
 [AGPL-3.0](LICENSE)。サードパーティの通知は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) に、依存関係のライセンス全文は [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) にあります。
 
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))
+
+## Web インターフェース（このフォーク）
+
+Python 3.11 以降で、指定したフォルダーをブラウザから管理できます。
+
+```bash
+python3 web/server.py --root /srv/files --host 127.0.0.1 --port 3000
+```
+
+認証は Cloudflare Access 側で設定してください。アプリ内認証はありません。
+タブ・分割表示・検索・プレビュー・アップロード・ダウンロード・ファイル操作に対応します。
+[起動・Cloudflare の設定・デスクトップ版との機能差](web/README.md)を参照してください。

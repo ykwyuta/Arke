@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Arke Web</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <aside>
+      <h1>◈ Arke <small>WEB</small></h1>
+      <button id="home">⌂ ホーム</button>
+      <h2>ブックマーク</h2>
+      <nav id="bookmarks"></nav>
+      <button id="bookmark">＋ 現在の場所を追加</button>
+      <div class="sidebar-bottom">
+        <button id="trash">♲ ごみ箱・復元</button
+        ><button id="theme">◐ テーマ切替</button
+        ><button id="help">? ショートカット</button>
+        <p>ブラウザから使える<br />共有フォルダー</p>
+      </div>
+    </aside>
+    <main>
+      <header>
+        <div>
+          <strong>ファイル</strong><span id="connection">共有フォルダー</span>
+        </div>
+        <div>
+          <button id="split" aria-pressed="false">▥ 分割表示</button
+          ><button id="new-tab">＋ タブ</button>
+        </div>
+      </header>
+      <nav id="tabs" aria-label="タブ"></nav>
+      <div class="toolbar" role="toolbar" aria-label="ファイル操作">
+        <button id="mkdir">＋ フォルダー</button
+        ><button id="upload">↑ アップロード</button
+        ><input type="file" id="upload-input" multiple hidden /><span
+          class="divider"
+        ></span
+        ><button id="copy">コピー</button><button id="cut">切り取り</button
+        ><button id="paste">貼り付け</button
+        ><button id="rename">名前変更</button><button id="delete">削除</button
+        ><button id="download">↓ 保存</button
+        ><button id="properties">情報</button><span class="spacer"></span
+        ><button id="view">▦ 表示切替</button
+        ><label><input type="checkbox" id="hidden" /> 隠し項目</label>
+      </div>
+      <div id="panes"></div>
+      <footer>
+        <span id="status" role="status">読み込み中…</span
+        ><span>Space プレビュー · F2 名前変更</span>
+      </footer>
+      <section
+        id="jobs"
+        aria-label="ファイル操作の進行状況"
+        aria-live="polite"
+      ></section>
+    </main>
+    <dialog id="preview">
+      <div class="dialog-bar">
+        <strong id="preview-title"></strong
+        ><button id="preview-close" aria-label="閉じる">✕</button>
+      </div>
+      <div id="preview-body"></div>
+    </dialog>
+    <dialog id="info">
+      <div class="dialog-bar">
+        <strong id="info-title"></strong
+        ><button id="info-close" aria-label="閉じる">✕</button>
+      </div>
+      <div id="info-body"></div>
+    </dialog>
+    <div id="toast" role="alert" hidden></div>
+  </body>
+</html>

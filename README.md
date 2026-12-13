@@ -236,3 +236,10 @@ The name comes from Greek myth: Arke is the twin sister of Iris, both winged mes
 dependencies' license texts in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))
+
+## Web interface (this fork)
+
+A standalone browser file manager is available in [`web/`](web/README.md). Run
+`python3 web/server.py --root /srv/files` with Python 3.11+. Authentication is delegated
+to Cloudflare Access; the application has no login. See the guide for deployment,
+supported operations and differences from the native application.
