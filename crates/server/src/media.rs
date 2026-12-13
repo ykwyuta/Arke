@@ -91,7 +91,16 @@ pub(crate) async fn stream(
             .map_err(|_e| StatusCode::INTERNAL_SERVER_ERROR)?
             .into_response()
     } else {
-        crate::remote_transfer::download(service, query.path).await?
+        crate::remote_transfer::download(
+            service,
+            query.path,
+            request
+                .headers()
+                .get(header::RANGE)
+                .and_then(|h| h.to_str().ok())
+                .map(str::to_owned),
+        )
+        .await?
     };
     response
         .headers_mut()

@@ -52,6 +52,7 @@ struct Navigation {
 struct Pane {
     watch: Option<arke_protocol::WatchStatus>,
     watch_path: String,
+    reveal: Option<String>,
     listing: Rc<Listing>,
     selected: Selection<Entry>,
     history: Vec<String>,
@@ -82,6 +83,7 @@ struct Browser {
     thumbnails: std::collections::HashMap<String, Option<std::sync::Arc<gpui::Image>>>,
     listings: std::collections::HashMap<String, Rc<Listing>>,
     tabs: Vec<Tab>,
+    closed_tabs: Vec<arke_protocol::SavedTab>,
     tab: usize,
     active: usize,
     subscriptions: Vec<Subscription>,
@@ -135,6 +137,7 @@ impl Browser {
             thumbnails: std::collections::HashMap::default(),
             listings: std::collections::HashMap::default(),
             tabs: vec![],
+            closed_tabs: vec![],
             tab: 0,
             active: 0,
             subscriptions: vec![],
@@ -198,6 +201,9 @@ impl Browser {
     }
 
     fn add_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() >= 64 {
+            return;
+        }
         let tab = self.tabs.len();
         let panes = std::array::from_fn(|pane| {
             let path_input = cx.new(|cx| {
@@ -233,6 +239,7 @@ impl Browser {
             Pane {
                 watch: None,
                 watch_path: String::new(),
+                reveal: None,
                 listing: Rc::new(Listing {
                     path: "/".into(),
                     entries: vec![],
@@ -327,6 +334,15 @@ impl Browser {
                     Ok(Reply::Listing(listing)) => {
                         state.selected.retain_visible(&listing.entries);
                         state.listing = Rc::new(listing);
+                        if let Some(name) = state.reveal.take()
+                            && let Some(position) = state
+                                .listing
+                                .entries
+                                .iter()
+                                .position(|e| e.name.as_ref() == name)
+                        {
+                            state.selected.select_only(&state.listing.entries, position);
+                        }
                         if this.listings.len() > 64 {
                             this.listings.clear();
                         }
@@ -334,7 +350,10 @@ impl Browser {
                             .insert(state.listing.path.clone(), Rc::clone(&state.listing));
                         let path = state.listing.path.clone();
                         this.message = format!("{} items", state.listing.entries.len());
-                        this.watch(tab, pane, path, cx);
+                        this.watch(tab, pane, path.clone(), cx);
+                        if this.preferences.view.mode == arke_protocol::ViewMode::Columns {
+                            this.cache_ancestors(path, cx);
+                        }
                     }
                     Ok(_) => this.message = "Unexpected service response".into(),
                     Err(error) => this.message = error.message,
@@ -1031,6 +1050,7 @@ impl Browser {
             Button::new("split", "Split").on_click(cx.listener(|this, _, _, cx| {
                 this.tabs[this.tab].split = !this.tabs[this.tab].split;
                 this.active = 0;
+                this.save_state(cx);
                 cx.notify();
             })),
             Button::new("tools", "Tools").on_click(cx.listener(|this, _, _, cx| {
@@ -1185,20 +1205,7 @@ impl Browser {
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs: Vec<_> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(i, tab)| {
-                Button::new(("tab", i), tab.panes[0].listing.path.clone()).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.tab = i;
-                        this.active = 0;
-                        cx.notify();
-                    },
-                ))
-            })
-            .collect();
+        let tabs = self.tab_views(cx);
         let split = self.tabs[self.tab].split;
         let mut content = div()
             .flex()

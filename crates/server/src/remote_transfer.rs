@@ -6,6 +6,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::Response,
 };
+use futures_util::StreamExt as _;
 use std::io::{self, Write};
 use std::sync::Arc;
 
@@ -31,7 +32,11 @@ impl TransferSink for DownloadProgress {
     fn add_bytes(&self, _: u64) {}
 }
 
-pub(crate) async fn download(service: Arc<Service>, path: String) -> Result<Response, StatusCode> {
+pub(crate) async fn download(
+    service: Arc<Service>,
+    path: String,
+    range_header: Option<String>,
+) -> Result<Response, StatusCode> {
     let (hub, url, entry) = tokio::task::spawn_blocking(move || {
         let hub = service.connections.hub()?;
         let url = service.connections.resolve(&path)?;
@@ -47,21 +52,55 @@ pub(crate) async fn download(service: Arc<Service>, path: String) -> Result<Resp
     .await
     .map_err(|_worker| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_remote| StatusCode::BAD_GATEWAY)?;
-    let (sender, receiver) = tokio::sync::mpsc::channel(2);
+    let Ok(range) = byte_range(range_header.as_deref(), entry.size) else {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+        response.headers_mut().insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes */{}", entry.size))
+                .map_err(|_error| StatusCode::INTERNAL_SERVER_ERROR)?,
+        );
+        return Ok(response);
+    };
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
     let progress = DownloadProgress(sender.clone());
     tokio::task::spawn_blocking(move || {
         let mut writer = DownloadWriter(sender.clone());
-        if let Err(error) = hub.download_to(&url, &mut writer, &progress) {
+        let result = if let Some((start, len)) = range {
+            hub.download_range_to(&url, start, len, &mut writer, &progress)
+        } else {
+            hub.download_to(&url, &mut writer, &progress)
+        };
+        if let Err(error) = result {
             let _ = sender.blocking_send(Err(io::Error::other(error.to_string())));
         }
     });
-    let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
-        receiver.recv().await.map(|block| (block, receiver))
-    });
+    // Establish the upstream response before publishing successful HTTP headers.
+    let first = receiver
+        .recv()
+        .await
+        .transpose()
+        .map_err(|_error| StatusCode::BAD_GATEWAY)?;
+    let stream = futures_util::stream::iter(first.map(Ok)).chain(futures_util::stream::unfold(
+        receiver,
+        |mut receiver| async move { receiver.recv().await.map(|block| (block, receiver)) },
+    ));
     let mut response = Response::new(Body::from_stream(stream));
+    response.headers_mut().insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from(range.map_or(entry.size, |(_, len)| len)),
+    );
     response
         .headers_mut()
-        .insert(header::CONTENT_LENGTH, HeaderValue::from(entry.size));
+        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Some((start, len)) = range {
+        *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+        response.headers_mut().insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes {start}-{}/{}", start + len - 1, entry.size))
+                .map_err(|_error| StatusCode::INTERNAL_SERVER_ERROR)?,
+        );
+    }
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/octet-stream"),
@@ -79,6 +118,37 @@ pub(crate) async fn download(service: Arc<Service>, path: String) -> Result<Resp
         HeaderValue::from_str(&disposition).map_err(|_header| StatusCode::BAD_REQUEST)?,
     );
     Ok(response)
+}
+
+// Only a single range is accepted. Multi-range requests are explicitly rejected.
+fn byte_range(header: Option<&str>, size: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some(header) = header else {
+        return Ok(None);
+    };
+    let (start, end) = header
+        .strip_prefix("bytes=")
+        .and_then(|s| s.split_once('-'))
+        .ok_or(())?;
+    if size == 0 {
+        return Err(());
+    }
+    if start.is_empty() {
+        let len = end.parse::<u64>().map_err(|_error| ())?.min(size);
+        if len == 0 {
+            return Err(());
+        }
+        return Ok(Some((size - len, len)));
+    }
+    let start = start.parse::<u64>().map_err(|_error| ())?;
+    let end = if end.is_empty() {
+        size - 1
+    } else {
+        end.parse::<u64>().map_err(|_error| ())?.min(size - 1)
+    };
+    if start >= size || end < start {
+        return Err(());
+    }
+    Ok(Some((start, end - start + 1)))
 }
 
 pub(crate) async fn upload(

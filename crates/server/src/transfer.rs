@@ -27,7 +27,16 @@ pub(crate) async fn download(
     request: Request,
 ) -> Result<Response, StatusCode> {
     if query.path.starts_with(crate::connections::PREFIX) {
-        return crate::remote_transfer::download(service, query.path).await;
+        return crate::remote_transfer::download(
+            service,
+            query.path,
+            request
+                .headers()
+                .get(header::RANGE)
+                .and_then(|h| h.to_str().ok())
+                .map(str::to_owned),
+        )
+        .await;
     }
     let path = tokio::task::spawn_blocking(move || {
         let path = service.root.resolve(&query.path, true)?;

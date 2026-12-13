@@ -3,6 +3,59 @@ use super::*;
 use std::sync::Arc;
 
 impl Browser {
+    pub(super) fn cache_ancestors(&self, path: String, cx: &mut Context<Self>) {
+        let mut paths = Vec::new();
+        let mut current = path;
+        loop {
+            let next = parent(&current);
+            if next == current {
+                break;
+            }
+            if !self.listings.contains_key(&next) {
+                paths.push(next.clone());
+            }
+            current = next;
+        }
+        let options = self.preferences.view.clone();
+        let remote = Rc::clone(&self.remote);
+        cx.spawn(async move |this, cx| {
+            for path in paths.into_iter().rev() {
+                let result = remote
+                    .execute(Command::Browse {
+                        path,
+                        query: String::new(),
+                        options: options.clone(),
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.preferences.view == options
+                        && let Ok(Reply::Listing(listing)) = result
+                    {
+                        this.listings.insert(listing.path.clone(), Rc::new(listing));
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+    fn select_column_file(&mut self, index: usize, item: &Entry, cx: &mut Context<Self>) {
+        let folder = parent(&item.path);
+        if self.tabs[self.tab].panes[index].listing.path == folder {
+            let pane = &mut self.tabs[self.tab].panes[index];
+            if let Some(row) = pane
+                .listing
+                .entries
+                .iter()
+                .position(|e| e.path == item.path)
+            {
+                pane.selected.select_only(&pane.listing.entries, row);
+            }
+        } else {
+            self.navigate(folder, true, cx);
+            self.tabs[self.tab].panes[index].reveal = Some(item.name.to_string());
+        }
+    }
     fn thumbnail(&mut self, item: &Entry, cx: &mut Context<Self>) -> Option<Arc<gpui::Image>> {
         if !matches!(item.category, arke_types::FileKind::Image) {
             return None;
@@ -162,11 +215,11 @@ impl Browser {
     ) -> gpui::Stateful<gpui::Div> {
         let current = &self.tabs[self.tab].panes[index].listing;
         let mut locations = vec![current.path.clone()];
-        while locations
-            .last()
-            .is_some_and(|path| path != "/" && !path.starts_with("remote://"))
-        {
-            let next = parent(locations.last().map_or("/", String::as_str));
+        while let Some(path) = locations.last() {
+            let next = parent(path);
+            if &next == path {
+                break;
+            }
             locations.push(next);
         }
         locations.reverse();
@@ -208,13 +261,7 @@ impl Browser {
                                                 if item.directory || event.click_count() == 2 {
                                                     this.open(item.clone(), cx);
                                                 } else {
-                                                    let pane =
-                                                        &mut this.tabs[this.tab].panes[index];
-                                                    pane.selected.clear();
-                                                    pane.selected.select_only(
-                                                        std::slice::from_ref(&item),
-                                                        0,
-                                                    );
+                                                    this.select_column_file(index, &item, cx);
                                                     cx.notify();
                                                 }
                                             },

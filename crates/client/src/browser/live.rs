@@ -65,12 +65,17 @@ impl Browser {
         let mut reload = Vec::new();
         for (tab, state) in self.tabs.iter_mut().enumerate() {
             for (pane, state) in state.panes.iter_mut().enumerate() {
-                if let Some(current) = &mut state.watch
-                    && let Some(next) = watches.iter().find(|w| w.id == current.id)
-                    && next.version != current.version
-                {
-                    current.version = next.version;
-                    reload.push((tab, pane));
+                if let Some(current) = &mut state.watch {
+                    if let Some(next) = watches.iter().find(|w| w.id == current.id) {
+                        if next.version != current.version {
+                            current.version = next.version;
+                            reload.push((tab, pane));
+                        }
+                    } else {
+                        state.watch = None;
+                        state.watch_path.clear();
+                        reload.push((tab, pane));
+                    }
                 }
             }
         }

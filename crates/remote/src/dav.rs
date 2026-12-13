@@ -55,6 +55,19 @@ pub trait Transport: Send + Sync + 'static {
         out: &mut dyn Write,
         progress: Progress<'_>,
     ) -> RemoteResult<u16>;
+
+    /// Sends a byte-range GET, forwarding a body only after a 206 status is confirmed.
+    /// A transport without this capability must reject it before writing any bytes.
+    fn send_partial(
+        &self,
+        _request: Request<'_>,
+        _out: &mut dyn Write,
+        _progress: Progress<'_>,
+    ) -> RemoteResult<u16> {
+        Err(RemoteError::Server(
+            "HTTP byte ranges are unavailable in this transport".into(),
+        ))
+    }
 }
 
 /// Characters left as they are in a path segment (RFC 3986 unreserved).
@@ -366,6 +379,42 @@ impl DavClient {
     ) -> RemoteResult<()> {
         let status = self.send("GET", path, false, Vec::new(), Body::Empty, out, progress)?;
         self.status(status)
+    }
+
+    /// Downloads exactly one byte range. Servers ignoring Range are rejected before output.
+    pub fn download_range(
+        &self,
+        path: &str,
+        start: u64,
+        len: u64,
+        out: &mut dyn Write,
+        progress: Progress<'_>,
+    ) -> RemoteResult<()> {
+        let end = start
+            .checked_add(len)
+            .and_then(|n| n.checked_sub(1))
+            .ok_or_else(|| RemoteError::Server("Invalid byte range".into()))?;
+        let mut headers = self.headers()?;
+        headers.push(("Range", format!("bytes={start}-{end}")));
+        let status = self.transport.send_partial(
+            Request {
+                method: "GET",
+                url: request_url(&self.url, path, false),
+                headers,
+                body: Body::Empty,
+            },
+            out,
+            progress,
+        )?;
+        if status == 206 {
+            Ok(())
+        } else if status == 200 {
+            Err(RemoteError::Server(
+                "The WebDAV server ignored the byte range".into(),
+            ))
+        } else {
+            self.status(status)
+        }
     }
 
     /// Uploads `len` bytes from `reader`, replacing an existing file.

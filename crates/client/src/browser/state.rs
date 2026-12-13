@@ -3,6 +3,33 @@ use super::*;
 use arke_protocol::{SavedTab, SavedWorkspace, SortColumn, ViewMode};
 
 impl Browser {
+    pub(super) fn tab_views(&self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(i, tab)| {
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        Button::new(("tab", i), tab.panes[0].listing.path.clone()).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.tab = i;
+                                this.active = 0;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        Button::new(("close-tab", i), "×")
+                            .disabled(self.tabs.len() == 1)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_tab(i, window, cx);
+                            })),
+                    )
+            })
+            .collect()
+    }
     pub(super) fn restore_state(&self, window: &Window, cx: &mut Context<Self>) {
         let handle = window.window_handle();
         let remote = Rc::clone(&self.remote);
@@ -114,6 +141,50 @@ impl Browser {
         self.active = 0;
         cx.notify();
     }
+    pub(super) fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let mut session = self.session();
+        self.closed_tabs.push(session.remove(index));
+        if self.closed_tabs.len() > 32 {
+            self.closed_tabs.remove(0);
+        }
+        let active = if self.tab > index {
+            self.tab - 1
+        } else {
+            self.tab.min(session.len() - 1)
+        };
+        self.restore_tabs(session, window, cx);
+        self.tab = active;
+        self.save_state(cx);
+    }
+    fn duplicate_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() >= 64 {
+            return;
+        }
+        let mut session = self.session();
+        session.insert(self.tab + 1, session[self.tab].clone());
+        let active = self.tab + 1;
+        self.restore_tabs(session, window, cx);
+        self.tab = active;
+        self.save_state(cx);
+    }
+    fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() >= 64 {
+            return;
+        }
+        let Some(tab) = self.closed_tabs.pop() else {
+            return;
+        };
+        let mut session = self.session();
+        session.push(tab);
+        let active = session.len() - 1;
+        self.restore_tabs(session, window, cx);
+        self.tab = active;
+        self.save_state(cx);
+    }
+
     fn workspace_save(&mut self, cx: &mut Context<Self>) {
         let Some(window) = web_sys::window() else {
             return;
@@ -263,6 +334,25 @@ impl Browser {
             .child(self.mode_controls(cx))
             .child(Self::sort_controls(cx))
             .child(self.workspace_controls(cx))
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        Button::new("duplicate-tab", "Duplicate tab")
+                            .disabled(self.tabs.len() >= 64)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.duplicate_tab(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("reopen-tab", "Reopen closed tab")
+                            .disabled(self.closed_tabs.is_empty() || self.tabs.len() >= 64)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.reopen_tab(window, cx)),
+                            ),
+                    ),
+            )
             .child(div().flex().flex_wrap().gap_1().children(
                 favorites.into_iter().enumerate().map(|(index, path)| {
                     Button::new(("favorite", index), path.clone()).on_click(

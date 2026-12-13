@@ -308,7 +308,11 @@ fn execute(
             }
         }
     }
-    if let Some(result) = crate::archive_ops::execute(root, &operation, progress) {
+    let mut partial = None;
+    if let Some(result) = crate::archive_ops::execute(root, &operation, progress, &mut partial) {
+        if result.is_err() {
+            current.state.lock().2 = partial;
+        }
         return result;
     }
     let op = prepare(root, operation).map_err(|error| error.to_string())?;

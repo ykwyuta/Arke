@@ -423,3 +423,147 @@ fn both_protocols_support_preview_search_and_cross_boundary_file_jobs() {
         exercise_files(&service, &connection, local.path(), files.path());
     }
 }
+
+#[tokio::test]
+async fn both_remote_media_transports_seek_and_validate_http_ranges() {
+    use axum::{body::Body, http::Request as HttpRequest};
+    use tower::ServiceExt as _;
+    for ssh in [false, true] {
+        let local = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        std::fs::write(files.path().join("audio.wav"), b"0123456789abcdef").unwrap();
+        let port = if ssh {
+            arke_remote::testing::serve_sftp(files.path().into(), 93)
+        } else {
+            arke_remote::testing_dav::serve_dav(files.path().into())
+        };
+        let local_path = local.path().to_owned();
+        let (service, connection) = tokio::task::spawn_blocking(move || {
+            let service = Arc::new(Service::new(&local_path).unwrap());
+            let mut form = form(format!(
+                "{}://127.0.0.1:{port}/",
+                if ssh { "sftp" } else { "http" }
+            ));
+            form.allow_http = true;
+            let reply = remote(&service, RemoteCommand::Connect(form.clone())).unwrap();
+            let connection = if let Reply::HostKey(key) = reply {
+                remote(
+                    &service,
+                    RemoteCommand::ConfirmKey {
+                        challenge: key.id,
+                        accept: true,
+                    },
+                )
+                .unwrap();
+                connected(remote(&service, RemoteCommand::Connect(form)).unwrap())
+            } else {
+                connected(reply)
+            };
+            (service, connection)
+        })
+        .await
+        .unwrap();
+        let router = arke_server::router(service, local.path());
+        let path = format!("{}audio.wav", connection.path);
+        for endpoint in ["file", "media"] {
+            for (range, expected, content_range) in [
+                ("bytes=5-8", &b"5678"[..], "bytes 5-8/16"),
+                ("bytes=-3", &b"def"[..], "bytes 13-15/16"),
+                ("bytes=12-", &b"cdef"[..], "bytes 12-15/16"),
+                ("bytes=14-999", &b"ef"[..], "bytes 14-15/16"),
+            ] {
+                let response = router
+                    .clone()
+                    .oneshot(
+                        HttpRequest::get(format!("/api/{endpoint}?path={path}"))
+                            .header("Range", range)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 206, "{ssh} {endpoint} {range}");
+                assert_eq!(response.headers()["content-range"], content_range);
+                assert_eq!(
+                    response.headers()["content-length"],
+                    expected.len().to_string()
+                );
+                assert_eq!(
+                    response
+                        .into_body()
+                        .collect()
+                        .await
+                        .unwrap()
+                        .to_bytes()
+                        .as_ref(),
+                    expected
+                );
+            }
+            for range in [
+                "bytes=16-",
+                "bytes=-0",
+                "bytes=8-2",
+                "bytes=0-2,8-9",
+                "items=0-1",
+            ] {
+                let response = router
+                    .clone()
+                    .oneshot(
+                        HttpRequest::get(format!("/api/{endpoint}?path={path}"))
+                            .header("Range", range)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 416);
+                assert_eq!(response.headers()["content-range"], "bytes */16");
+            }
+        }
+    }
+}
+
+#[test]
+fn webdav_partial_transport_rejects_ignored_range_before_forwarding_body() {
+    use arke_remote::dav::{Body, Request, Transport as _};
+    use std::io::{BufRead as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/ignored", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\noriginal")
+            .unwrap();
+    });
+    #[cfg(target_os = "linux")]
+    let transport = arke_platform::linux::dav::UreqTransport::new().unwrap();
+    #[cfg(windows)]
+    let transport = arke_remote::http::WinHttp::new().unwrap();
+    let mut bytes = Vec::new();
+    let status = transport
+        .send_partial(
+            Request {
+                method: "GET",
+                url,
+                headers: vec![("Range", "bytes=4-7".into())],
+                body: Body::Empty,
+            },
+            &mut bytes,
+            &mut |_| true,
+        )
+        .unwrap();
+    assert_eq!(status, 200);
+    assert!(
+        bytes.is_empty(),
+        "unconfirmed partial bytes must never be forwarded"
+    );
+    server.join().unwrap();
+}

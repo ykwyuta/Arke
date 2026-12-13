@@ -15,6 +15,7 @@ pub(crate) fn execute(
     root: &Root,
     operation: &Operation,
     progress: &Arc<OpProgress>,
+    partial: &mut Option<Undo>,
 ) -> Option<Result> {
     Some(match operation {
         Operation::Compress { paths, destination } => compress(root, paths, destination, progress),
@@ -28,6 +29,7 @@ pub(crate) fn execute(
             destination,
             password.as_ref().map(|s| s.0.as_str()),
             progress,
+            partial,
         ),
         Operation::Verify { source, copy } => verify(root, source, copy, progress),
         _ => return None,
@@ -75,6 +77,7 @@ fn extract(
     destination: &str,
     password: Option<&str>,
     progress: &OpProgress,
+    partial: &mut Option<Undo>,
 ) -> Result {
     let source = root.resolve(path, true).map_err(message)?;
     let destination = root.resolve(destination, true).map_err(message)?;
@@ -100,8 +103,13 @@ fn extract(
             password,
             workers: 1,
         },
-    )
-    .map_err(message)?;
+    );
+    let summary = summary.map_err(|error| {
+        if destination.exists() {
+            *partial = Some(Undo::Remove(vec![destination.clone()]));
+        }
+        message(error)
+    })?;
     Ok((
         if summary.cancelled {
             OpOutcome::Cancelled

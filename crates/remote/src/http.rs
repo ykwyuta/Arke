@@ -451,6 +451,25 @@ impl Transport for WinHttp {
         out: &mut dyn Write,
         progress: Progress<'_>,
     ) -> RemoteResult<u16> {
+        self.send_checked(request, out, progress, false)
+    }
+    fn send_partial(
+        &self,
+        request: Request<'_>,
+        out: &mut dyn Write,
+        progress: Progress<'_>,
+    ) -> RemoteResult<u16> {
+        self.send_checked(request, out, progress, true)
+    }
+}
+impl WinHttp {
+    fn send_checked(
+        &self,
+        request: Request<'_>,
+        out: &mut dyn Write,
+        progress: Progress<'_>,
+        partial: bool,
+    ) -> RemoteResult<u16> {
         let Request {
             method,
             mut url,
@@ -460,7 +479,8 @@ impl Transport for WinHttp {
         let headers: Vec<&(&'static str, String)> = headers.iter().collect();
         let mut redirects = 0;
         loop {
-            let (status, location) = self.once(method, &url, &headers, &mut body, out, progress)?;
+            let (status, location) =
+                self.once(method, &url, (&headers, partial), &mut body, out, progress)?;
             let again = !matches!(body, Body::Stream { .. }) && redirects < MAX_REDIRECTS;
             let next = location
                 .filter(|_| again && (300..400).contains(&status))
@@ -482,11 +502,12 @@ impl WinHttp {
         &self,
         method: &'static str,
         url: &str,
-        headers: &[&(&'static str, String)],
+        headers: (&[&(&'static str, String)], bool),
         body: &mut Body<'_>,
         out: &mut dyn Write,
         progress: Progress<'_>,
     ) -> RemoteResult<(u16, Option<String>)> {
+        let (headers, partial) = headers;
         let url = split_url(url).ok_or_else(|| RemoteError::Server(format!("bad URL {url}")))?;
         let fail = |e: windows::core::Error| describe(&e, url.host);
         let exchange = self.session.exchange(&url, method).map_err(fail)?;
@@ -523,6 +544,10 @@ impl WinHttp {
         let status = u16::try_from(exchange.status().map_err(fail)?).unwrap_or(0);
         if (300..400).contains(&status) {
             return Ok((status, exchange.location()));
+        }
+        // Check a partial response before forwarding its first byte.
+        if partial && status != 206 {
+            return Ok((status, None));
         }
         // Error bodies are HTML pages: not worth reading.
         if !(200..300).contains(&status) {

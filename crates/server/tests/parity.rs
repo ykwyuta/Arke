@@ -459,9 +459,22 @@ fn native_conflict_choices_merge_keep_both_and_refuse_changed_replacements() {
     );
     let duplicate = apply(&service, vec!["/note.txt".into()], "/", vec![]);
     assert_eq!(duplicate.state, JobState::Done, "{:?}", duplicate.error);
+    // Windows names an own-folder duplicate through the shell (localized "- Copy");
+    // Linux uses its native unique-name rule. Both must record and undo the actual output.
+    let outputs = || {
+        std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file() && p.file_name().unwrap() != "note.txt")
+            .collect::<Vec<_>>()
+    };
+    let created = outputs();
+    assert_eq!(created.len(), 1);
+    assert_eq!(std::fs::read_to_string(&created[0]).unwrap(), "incoming");
     done(&service, Operation::Undo { job: duplicate.id });
+    assert!(outputs().is_empty());
     done(&service, Operation::Redo { job: duplicate.id });
-    assert!(root.path().join("note (2).txt").is_file());
+    assert_eq!(outputs().len(), 1);
     std::fs::create_dir(root.path().join("Tree")).unwrap();
     std::fs::write(root.path().join("Tree/new.txt"), "merged").unwrap();
     std::fs::create_dir(root.path().join("dest/Tree")).unwrap();

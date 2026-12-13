@@ -525,6 +525,63 @@ impl Remotes {
         }
     }
 
+    /// Streams exactly `len` bytes starting at `start`, without fetching preceding SFTP bytes.
+    /// WebDAV requires a confirmed partial response before forwarding the response body.
+    pub fn download_range_to(
+        &self,
+        url: &RemoteUrl,
+        start: u64,
+        len: u64,
+        out: &mut dyn std::io::Write,
+        sink: &dyn TransferSink,
+    ) -> RemoteResult<()> {
+        if len == 0 {
+            return Ok(());
+        }
+        if url.scheme.is_mtp() {
+            return Err(RemoteError::Server("Portable devices cannot seek".into()));
+        }
+        if url.scheme.is_dav() {
+            let mut last = 0;
+            return self
+                .dav(url)
+                .download_range(&url.path, start, len, out, &mut |got| {
+                    sink.add_bytes(got - last);
+                    last = got;
+                    !sink.cancelled()
+                });
+        }
+        let path = url.path.clone();
+        let mut file = self.with_sftp(url, |c| {
+            let path = path.clone();
+            async move { c.open(&path).await }
+        })?;
+        self.block_on(timed(CHUNK_TIMEOUT, sftp::seek(&mut file, start)))?;
+        let mut left = len;
+        let mut buf = vec![0u8; CHUNK];
+        while left > 0 {
+            if sink.cancelled() {
+                return Err(RemoteError::Cancelled);
+            }
+            let wanted = usize::try_from(left).unwrap_or(usize::MAX).min(buf.len());
+            let n = self.block_on(timed(
+                CHUNK_TIMEOUT,
+                sftp::read_chunk(&mut file, &mut buf[..wanted]),
+            ))?;
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "Remote file changed during the range download",
+                )
+                .into());
+            }
+            out.write_all(&buf[..n])?;
+            left -= n as u64;
+            sink.add_bytes(n as u64);
+        }
+        Ok(())
+    }
+
     /// Uploads `len` bytes from `reader` to `url`, replacing a file of that name (callers pick
     /// free names first). `source` is only for messages.
     pub fn upload_file(
