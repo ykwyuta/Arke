@@ -154,20 +154,31 @@ fn handle(
             (207, xml.into_bytes())
         }
         "GET" => match std::fs::read(&file) {
-            Ok(mut bytes) => {
-                if let Some(end) = headers
-                    .get("range")
-                    .and_then(|r| r.strip_prefix("bytes=0-"))
-                    .and_then(|e| e.parse::<usize>().ok())
-                {
-                    bytes.truncate(end + 1);
-                    return (206, bytes);
+            Ok(bytes) => {
+                if let Some(range) = headers.get("range").and_then(|r| r.strip_prefix("bytes=")) {
+                    if let Some((start, end)) = range.split_once('-')
+                        && let (Ok(start), Ok(end)) = (start.parse::<usize>(), end.parse::<usize>())
+                        && start <= end
+                        && start < bytes.len()
+                    {
+                        return (206, bytes[start..=end.min(bytes.len() - 1)].to_vec());
+                    }
+                    return (416, Vec::new());
                 }
                 (200, bytes)
             }
             Err(_) => (404, Vec::new()),
         },
-        "PUT" => (status(std::fs::write(&file, body), 201), Vec::new()),
+        "PUT" => {
+            if headers
+                .get("if-none-match")
+                .is_some_and(|value| value == "*")
+                && file.exists()
+            {
+                return (412, Vec::new());
+            }
+            (status(std::fs::write(&file, body), 201), Vec::new())
+        }
         "MKCOL" if file.exists() => (405, Vec::new()),
         "MKCOL" => (status(std::fs::create_dir(&file), 201), Vec::new()),
         "DELETE" => {

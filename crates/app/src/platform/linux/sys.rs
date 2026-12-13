@@ -2,7 +2,7 @@
 //! ported; the glob takes `unported/sys.rs`'s stand-ins for the rest, which the names here shadow.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 pub(crate) use super::super::unported::sys::*;
 use crate::shell::WindowRef;
@@ -63,14 +63,7 @@ pub(crate) fn set_file_times(path: &std::path::Path, when: SystemTime) -> std::i
 
 /// The current time and the local time zone's offset, for date filters in global search.
 pub(crate) fn clock() -> arke_core::index_query::Clock {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-    let utc_offset = arke_platform::linux::time::local_time(now).map_or(0, |t| t.utc_offset);
-    arke_core::index_query::Clock {
-        now,
-        utc_offset: i64::from(utc_offset),
-    }
+    arke_platform::linux::time::clock()
 }
 
 // ─── Arke's windows under X11 (`arke_platform::linux::x11_windows`). Under Wayland the protocol

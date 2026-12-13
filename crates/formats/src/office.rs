@@ -324,52 +324,7 @@ fn push_capped(out: &mut String, text: &str, max: usize) {
 
 // ───────────────────────── Documents ─────────────────────────
 
-/// A run of text with one formatting.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Span {
-    /// The text (line breaks as `\n`, tabs as spaces)
-    pub text: String,
-    /// Bold
-    pub bold: bool,
-    /// Italic
-    pub italic: bool,
-}
-
-/// A block of a document.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Block {
-    /// A heading, level 1 (title, Heading 1) and deeper
-    Heading {
-        /// 1-based level
-        level: u8,
-        /// The text
-        spans: Vec<Span>,
-    },
-    /// A paragraph; empty for a blank line
-    Paragraph(Vec<Span>),
-    /// A bulleted or numbered list item (both shown as bullets)
-    ListItem {
-        /// Nesting depth, 0 for the outermost
-        depth: u8,
-        /// The text
-        spans: Vec<Span>,
-    },
-    /// A table: rows of cell texts
-    Table(Vec<Vec<String>>),
-    /// An explicit page break
-    PageBreak,
-    /// An image or other drawing (not rendered)
-    Image,
-}
-
-/// What a document preview shows.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Document {
-    /// The blocks in order
-    pub blocks: Vec<Block>,
-    /// The body was longer than the preview reads
-    pub truncated: bool,
-}
+pub use arke_types::office::{Block, Document, Span};
 
 /// What a paragraph style contributes.
 #[derive(Clone, Debug, Default)]
@@ -833,48 +788,7 @@ fn parse_document(
 
 // ───────────────────────── Workbooks ─────────────────────────
 
-/// One cell's display text.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Cell {
-    /// The text, formatted for display (one line)
-    pub text: String,
-    /// A number (shown right-aligned)
-    pub numeric: bool,
-}
-
-/// The top-left part of a sheet.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Sheet {
-    /// Rows from row 1, each with cells from column A, up to the last used row and column
-    /// (at most [`SHEET_ROWS`] × [`SHEET_COLS`])
-    pub rows: Vec<Vec<Cell>>,
-    /// The sheet has rows past [`SHEET_ROWS`]
-    pub more_rows: bool,
-    /// The sheet has columns past [`SHEET_COLS`]
-    pub more_cols: bool,
-    /// Rows in the sheet per its stored dimension, when known
-    pub total_rows: Option<u32>,
-    /// A part was larger than the preview reads (cells may be missing)
-    pub truncated: bool,
-}
-
-impl Sheet {
-    /// Columns shown (the widest row).
-    pub fn columns(&self) -> usize {
-        self.rows.iter().map(Vec::len).max().unwrap_or(0)
-    }
-}
-
-/// A workbook's sheet names and one sheet's cells.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Workbook {
-    /// Names of the visible sheets, in tab order
-    pub names: Vec<String>,
-    /// Which of them `sheet` is
-    pub index: usize,
-    /// The cells of sheet `index`
-    pub sheet: Sheet,
-}
+pub use arke_types::office::{Cell, Sheet, Workbook};
 
 /// Column letters for a 0-based column index (0 → A, 26 → AA).
 pub fn column_name(index: u32) -> String {
@@ -1452,27 +1366,7 @@ pub fn read_workbook(reader: impl Read + Seek, index: usize) -> Result<Workbook,
 
 // ───────────────────────── Presentations ─────────────────────────
 
-/// One slide's text.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Slide {
-    /// The title placeholder's text (empty without one)
-    pub title: String,
-    /// Other text paragraphs with their indent level (0 outermost)
-    pub lines: Vec<(u8, String)>,
-}
-
-/// What a presentation preview shows.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Presentation {
-    /// Slides in show order (at most [`MAX_SLIDES`])
-    pub slides: Vec<Slide>,
-    /// Slides in the presentation
-    pub count: usize,
-    /// The embedded thumbnail (usually a JPEG of the first slide)
-    pub thumbnail: Option<Vec<u8>>,
-    /// Some slides or text weren't read (caps)
-    pub truncated: bool,
-}
+pub use arke_types::office::{Presentation, Slide};
 
 /// Text of one slide part.
 fn parse_slide(part: &Part) -> Result<(Slide, bool), OfficeError> {

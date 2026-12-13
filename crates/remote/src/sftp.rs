@@ -14,7 +14,7 @@ use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertific
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::StatusCode;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
 use crate::error::{HostKey, RemoteError, RemoteResult};
 use crate::known_hosts::{KnownHosts, Verdict, host_pattern};
@@ -416,6 +416,21 @@ impl SftpConn {
         self.sftp.create(path).await.map_err(sftp_error)
     }
 
+    /// Creates a new file atomically, refusing any existing entry.
+    pub(crate) async fn create_new(
+        &self,
+        path: &str,
+    ) -> RemoteResult<russh_sftp::client::fs::File> {
+        use russh_sftp::protocol::OpenFlags;
+        self.sftp
+            .open_with_flags(
+                path,
+                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE,
+            )
+            .await
+            .map_err(sftp_error)
+    }
+
     /// Up to `len` bytes from the start.
     pub(crate) async fn read_head(&self, path: &str, len: u64) -> RemoteResult<Vec<u8>> {
         let file = self.open(path).await?;
@@ -469,4 +484,12 @@ pub(crate) async fn read_chunk(
     buf: &mut [u8],
 ) -> RemoteResult<usize> {
     file.read(buf).await.map_err(lost)
+}
+
+/// Positions a remote file without downloading the preceding bytes.
+pub(crate) async fn seek(file: &mut russh_sftp::client::fs::File, offset: u64) -> RemoteResult<()> {
+    file.seek(std::io::SeekFrom::Start(offset))
+        .await
+        .map(|_| ())
+        .map_err(lost)
 }

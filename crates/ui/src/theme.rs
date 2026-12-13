@@ -14,7 +14,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use arke_core::filetype::FileKind;
+use arke_types::FileKind;
 use gpui::{BoxShadow, FontWeight, Hsla, Pixels, Rgba, point, px};
 
 use crate::assets::Icon;
@@ -2062,8 +2062,8 @@ pub fn file_glyph(kind: FileKind) -> Option<(Icon, Rgba)> {
 }
 
 /// Code colors in the preview: same lightness and chroma as file types, different hues; comments use subtle text.
-pub fn code_color(token: arke_core::highlight::Token) -> Rgba {
-    use arke_core::highlight::Token;
+pub fn code_color(token: arke_types::HighlightToken) -> Rgba {
+    use arke_types::HighlightToken as Token;
     let hue = |h: f32| oklch(p().kind_l, p().kind_c, h);
     match token {
         Token::Keyword => hue(300.),

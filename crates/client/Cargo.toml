@@ -1,0 +1,30 @@
+[package]
+name = "arke-client"
+description = "Arke's Rust GPUI browser client and typed service transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+arke-protocol.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+serde_json.workspace = true
+base64.workspace = true
+arke-ui.workspace = true
+arke-types.workspace = true
+gpui = { workspace = true, default-features = false }
+gpui_web = { package = "gpui-pre-web", version = "=0.3.14", default-features = false }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "Request", "RequestInit", "RequestCredentials", "Headers", "Response", "Location", "UrlSearchParams", "Storage", "console", "HtmlMediaElement", "HtmlVideoElement", "CssStyleDeclaration", "HtmlInputElement", "HtmlElement", "Element", "Node", "File", "FileList", "Event", "EventTarget"] }
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+
+[lints]
+workspace = true

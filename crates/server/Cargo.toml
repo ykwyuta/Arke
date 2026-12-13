@@ -1,0 +1,40 @@
+[package]
+name = "arke-server"
+description = "Native Arke service for Windows and Linux browser clients"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+arke-core.workspace = true
+arke-indexd.workspace = true
+arke-platform.workspace = true
+arke-remote.workspace = true
+arke-types.workspace = true
+base64.workspace = true
+image.workspace = true
+serde_json.workspace = true
+arke-protocol.workspace = true
+arke-formats.workspace = true
+axum = "0.8"
+tower-http = { version = "0.6", features = ["fs", "set-header", "limit"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "signal", "sync", "io-util", "fs"] }
+serde.workspace = true
+parking_lot.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
+percent-encoding.workspace = true
+tempfile.workspace = true
+futures-util = "0.3"
+tower = { version = "0.5", features = ["util"] }
+
+[dev-dependencies]
+arke-remote = { workspace = true, features = ["test-support"] }
+arke-formats = {workspace=true,features=["test-support"]}
+http-body-util = "0.1"
+
+[lints]
+workspace = true

@@ -147,6 +147,7 @@ impl russh_sftp::server::Handler for Sftp {
         let file = std::fs::File::options()
             .read(flags.contains(OpenFlags::READ))
             .write(flags.contains(OpenFlags::WRITE))
+            .create_new(flags.contains(OpenFlags::EXCLUDE))
             .create(flags.contains(OpenFlags::CREATE))
             .truncate(flags.contains(OpenFlags::TRUNCATE))
             .open(path)

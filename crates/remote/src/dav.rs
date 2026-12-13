@@ -55,6 +55,19 @@ pub trait Transport: Send + Sync + 'static {
         out: &mut dyn Write,
         progress: Progress<'_>,
     ) -> RemoteResult<u16>;
+
+    /// Sends a byte-range GET, forwarding a body only after a 206 status is confirmed.
+    /// A transport without this capability must reject it before writing any bytes.
+    fn send_partial(
+        &self,
+        _request: Request<'_>,
+        _out: &mut dyn Write,
+        _progress: Progress<'_>,
+    ) -> RemoteResult<u16> {
+        Err(RemoteError::Server(
+            "HTTP byte ranges are unavailable in this transport".into(),
+        ))
+    }
 }
 
 /// Characters left as they are in a path segment (RFC 3986 unreserved).
@@ -368,6 +381,42 @@ impl DavClient {
         self.status(status)
     }
 
+    /// Downloads exactly one byte range. Servers ignoring Range are rejected before output.
+    pub fn download_range(
+        &self,
+        path: &str,
+        start: u64,
+        len: u64,
+        out: &mut dyn Write,
+        progress: Progress<'_>,
+    ) -> RemoteResult<()> {
+        let end = start
+            .checked_add(len)
+            .and_then(|n| n.checked_sub(1))
+            .ok_or_else(|| RemoteError::Server("Invalid byte range".into()))?;
+        let mut headers = self.headers()?;
+        headers.push(("Range", format!("bytes={start}-{end}")));
+        let status = self.transport.send_partial(
+            Request {
+                method: "GET",
+                url: request_url(&self.url, path, false),
+                headers,
+                body: Body::Empty,
+            },
+            out,
+            progress,
+        )?;
+        if status == 206 {
+            Ok(())
+        } else if status == 200 {
+            Err(RemoteError::Server(
+                "The WebDAV server ignored the byte range".into(),
+            ))
+        } else {
+            self.status(status)
+        }
+    }
+
     /// Uploads `len` bytes from `reader`, replacing an existing file.
     pub fn upload(
         &self,
@@ -376,11 +425,37 @@ impl DavClient {
         len: u64,
         progress: Progress<'_>,
     ) -> RemoteResult<()> {
+        self.upload_conditionally(path, reader, len, progress, false)
+    }
+
+    /// Uploads a new file with an HTTP precondition so existing data cannot be overwritten.
+    pub fn upload_new(
+        &self,
+        path: &str,
+        reader: &mut dyn Read,
+        len: u64,
+        progress: Progress<'_>,
+    ) -> RemoteResult<()> {
+        self.upload_conditionally(path, reader, len, progress, true)
+    }
+
+    fn upload_conditionally(
+        &self,
+        path: &str,
+        reader: &mut dyn Read,
+        len: u64,
+        progress: Progress<'_>,
+        new_only: bool,
+    ) -> RemoteResult<()> {
+        let mut headers = vec![("Content-Type", "application/octet-stream".to_owned())];
+        if new_only {
+            headers.push(("If-None-Match", "*".into()));
+        }
         let status = self.send(
             "PUT",
             path,
             false,
-            vec![("Content-Type", "application/octet-stream".to_owned())],
+            headers,
             Body::Stream { reader, len },
             &mut io::sink(),
             progress,

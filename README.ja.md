@@ -197,3 +197,12 @@ Arke は [阮一峰のテック週刊 #420](https://www.ruanyifeng.com/blog/2026
 [AGPL-3.0](LICENSE)。サードパーティの通知は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) に、依存関係のライセンス全文は [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) にあります。
 
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))
+
+## Web インターフェース（このフォーク・開発中）
+
+Windows／Linux上のRustサーバーと、GPUIを使うRust/WASMクライアントに分離しています。
+認証はCloudflare Access側に任せ、アプリ内のログインはありません。
+既存の検索・ファイル操作エンジンとUIウィジェットを共有します。
+
+[ビルド・起動・Cloudflare設定・機能同等性の進捗](web/README.md)を参照してください。
+ネイティブ版の全機能移行はまだ完了していません。

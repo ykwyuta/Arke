@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-arke-core.workspace = true
+arke-types.workspace = true
 gpui.workspace = true
 log.workspace = true
 parking_lot.workspace = true

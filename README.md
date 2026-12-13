@@ -236,3 +236,10 @@ The name comes from Greek myth: Arke is the twin sister of Iris, both winged mes
 dependencies' license texts in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))
+
+## Web interface (this fork, in development)
+
+A native Rust service for Windows/Linux and a GPUI Rust/WASM browser client are being
+built in [`web/`](web/README.md). They share Arke's existing engines and UI widgets.
+Authentication is delegated to Cloudflare Access; the application has no login.
+The guide tracks build/deployment instructions and remaining native parity work.

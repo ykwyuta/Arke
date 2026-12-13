@@ -2,6 +2,10 @@
 resolver = "3"
 members = [
     "crates/core",
+    "crates/types",
+    "crates/protocol",
+    "crates/server",
+    "crates/client",
     "crates/formats",
     "crates/app",
     "crates/indexd",
@@ -46,6 +50,8 @@ ureq = { version = "3.5", default-features = false, features = ["rustls", "platf
 # (`linux/thumbnailer.rs`); already in the lock file
 md5 = "0.8"
 arke-core = { path = "crates/core" }
+arke-types = { path = "crates/types" }
+arke-protocol = { path = "crates/protocol" }
 arke-formats = { path = "crates/formats" }
 arke-indexd = { path = "crates/indexd" }
 arke-notes = { path = "crates/notes" }
@@ -123,7 +129,7 @@ tempfile = "3"
 # UI translations, embedded at compile time
 rust-i18n = "4"
 # Settings file (%APPDATA%\Arke\settings.json)
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 # Release tooling and update verification
 sha2 = "0.11"
@@ -259,3 +265,11 @@ accesskit_windows = { path = "third_party/accesskit_windows" }
 # The COMPOUND_TEXT decoder of GPUI's X11 input method client: it read only UTF-8 segments and
 # zed-xim panicked on the rest, so typing Chinese with ibus on X11 ended Arke.
 xim-ctext = { path = "third_party/xim-ctext" }
+
+# Fast browser iterations; production builds can use release-fast.
+[profile.web-dev]
+inherits = "dev"
+debug = false
+
+[profile.web-dev.package."*"]
+opt-level = 0

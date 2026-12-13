@@ -61,3 +61,9 @@ pub enum DriveEvent {
         to: std::path::PathBuf,
     },
 }
+
+/// Shared native operation scheduling.
+pub mod queue;
+
+/// Shared native conflict scanning and settlement.
+pub mod conflicts;

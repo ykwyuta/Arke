@@ -36,6 +36,7 @@ pub mod scrollbar;
 pub mod slider;
 pub mod splitter;
 pub mod text_input;
+pub mod text_select;
 pub mod theme;
 #[cfg(windows)]
 mod win_popup;
