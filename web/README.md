@@ -3,6 +3,9 @@
 The web interface uses Rust on both sides: the same native Arke engines on the server,
 and GPUI compiled to WebAssembly in the browser. **Full native feature parity is still in
 progress.** The acceptance matrix distinguishes implemented features from remaining work.
+The prioritized [remaining-work checklist](REMAINING_WORK.md) records the agreed scope,
+known inconsistencies and acceptance criteria. An embedded browser terminal is required;
+opening files with the OS default application is out of scope.
 
 ## Architecture
 
@@ -95,13 +98,13 @@ A compiled dependency alone does not make its features available remotely.
 | --- | --- | --- |
 | UI | Original GPUI backend, theme, icons, buttons, text inputs; tabs and split panes | Share the native workspace/explorer views and complete command/key bindings |
 | Directory | Native filters and eight sort columns, folder totals, image dimensions, directory watches, virtualized details/icons, shared native photo masonry and Miller columns | Entry deltas, complete grouping/column settings and the photo timeline |
-| Search | Native recursive/name/content search, export-scoped background index, indexed search, recent queries and live index status | Native history ranking and host journal integration |
+| Search | Native recursive/name/content search, export-scoped background index, indexed search, recent queries, native history ranking and live index/journal status | Remaining native search controls |
 | Operations | Native copy/move/rename/mkdir/new file/recycle/delete, batch rename, local conflict dialogs, undo/redo, drive queues, pause/cancel, full job history, ZIP creation/extraction, verification and persistent shelf | Remote conflict handling and remaining native operation controls |
 | Transfers | Streamed local/remote uploads and downloads; HTTP ranges for local/SFTP/WebDAV files | Directory downloads, drag/drop, upload progress |
 | Preview | Selectable native highlighted text, Markdown, DOCX/XLSX/PPTX variants, images/embedded-JPEG RAW, paged PDF, archive listing and browser audio/video controls | Remaining native preview commands/formats, find and full-file text paging |
 | Places | Explicit local export, SFTP/WebDAV saved locations, connect/reconnect/disconnect/remove, credentials and observed SSH host-key confirmation | Device support and remaining native connection settings |
 | Settings | Persistent theme/view preferences, favorites, sessions, named workspaces and shelf; native properties and SHA-256 | Complete native settings, localization and accessibility checks |
-| OS integration | Server uses its host's native file engine | Expose supported host features with explicit capability negotiation |
+| OS integration | Server uses its host's native file engine | Embedded browser terminal and supported host features with explicit capability negotiation; default-application opening is excluded |
 
 The browser has one top-level GPUI window. Native popup/Quick Look window behavior must
 be adapted into that window; the browser backend explicitly refuses a second top-level
@@ -112,8 +115,10 @@ Tools → Job history shows every retained job. Clearing it requires no active j
 forgets undo/redo metadata while keeping files. Eight bounded workers use the original
 physical-drive queue; jobs sharing a drive or remote origin wait their turn.
 Directory watch leases expire after 60 seconds without client polling. There are at most 16 retained searches; clients cancel completed/superseded searches.
-Local conflicts use the same scan/settle planner as desktop, with explicit keep-both/replace/skip choices and metadata checks before replacement. Folder merges and copy-to-own-folder follow the native rules. Partial native operations retain their undo metadata and report errors. Arbitrary programs,
-terminals and shell extensions are not exposed as remotely executable commands.
+Local conflicts use the same scan/settle planner as desktop, with explicit keep-both/replace/skip choices and metadata checks before replacement. Folder merges and copy-to-own-folder follow the native rules. Partial native operations retain their undo metadata and report errors.
+There is currently no browser terminal; the planned integration is an embedded terminal,
+not an external application launcher. Default-application opening is out of scope.
+Shell extensions are not currently exposed.
 
 ## Office / RAW previews and remote connections
 
@@ -223,3 +228,10 @@ Browser-reserved shortcuts can vary; the visible controls remain available.
 The photo wall shares the desktop masonry and keyboard navigation algorithm in `arke-types::photo_layout`.
 Thumbnail caching uses the original memory/disk cache, keyed by size and nanosecond modification time.
 Search selections use portable full-path identities so same-named results remain independent.
+
+Local visits use the original bounded, decaying `arke-core::frecency` weights and `arke-core::rank` merge.
+The View & workspace panel can disable recording/ranking or clear the saved visit history.
+If the original `arke-indexd` service is already installed, the server uses its MFT/USN
+(Windows) or fanotify journal (Linux) through the original client and index service.
+The status says “live journal” only after replay has caught up and live following is active;
+without a usable service the native directory walker and watches remain the fallback.
