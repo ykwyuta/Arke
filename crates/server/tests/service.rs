@@ -81,6 +81,7 @@ fn native_filter_and_text_decoder_are_used() {
 #[test]
 fn version_and_export_boundary_are_enforced() {
     let temp = tempfile::tempdir().unwrap();
+    assert!(Service::with_state(temp.path(), Some(&temp.path().join("private-state"))).is_err());
     let service = service(temp.path());
     assert!(
         service

@@ -430,6 +430,8 @@ impl Browser {
     }
 
     fn open(&mut self, item: Entry, cx: &mut Context<Self>) {
+        self.connections = None;
+        self.connection_events = None;
         if item.directory {
             self.navigate(item.path, true, cx);
             return;
@@ -810,6 +812,7 @@ impl Browser {
             cx.notify();
             return;
         }
+        self.close_preview(cx);
         let remote = Rc::clone(&self.remote);
         let panel = cx.new(|cx| crate::connections::ConnectionPanel::new(remote, window, cx));
         self.connection_events = Some(cx.subscribe(
@@ -900,6 +903,15 @@ impl Browser {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connections.is_some() {
+            if event.keystroke.key == "escape" {
+                self.connections = None;
+                self.connection_events = None;
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+            return;
+        }
         let pane = &self.tabs[self.tab].panes[self.active];
         if pane.path_input.read(cx).focus_handle(cx).is_focused(window)
             || pane

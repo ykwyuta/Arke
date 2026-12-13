@@ -3,6 +3,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use arke_core::fs::{DirIter, Fs, ReadSeek, WatchCallback};
+use arke_core::path::unverbatim;
 use arke_core::{Entry, EntryKind, RealFs};
 
 /// A single explicitly exported folder; never the host's implicit filesystem root.
@@ -14,7 +15,8 @@ pub(crate) struct Root {
 impl Root {
     /// Resolve an existing export directory once at startup.
     pub(crate) fn new(path: &Path) -> io::Result<Self> {
-        let path = path.canonicalize()?;
+        // Native shell operations need ordinary paths; Rust canonicalize adds a Windows verbatim prefix.
+        let path = unverbatim(&path.canonicalize()?);
         if !path.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -57,6 +59,7 @@ impl Root {
 
     /// Verify a native path obtained from trusted engine state or a directory listing.
     pub(crate) fn check(&self, path: &Path) -> io::Result<()> {
+        let path = unverbatim(path);
         let relative = path
             .strip_prefix(&self.path)
             .map_err(|_outside_export| denied())?;
@@ -69,7 +72,7 @@ impl Root {
             match std::fs::symlink_metadata(&current) {
                 Ok(metadata) if metadata.file_type().is_symlink() => return Err(denied()),
                 Ok(_) => {
-                    if !current.canonicalize()?.starts_with(&self.path) {
+                    if !unverbatim(&current.canonicalize()?).starts_with(&self.path) {
                         return Err(denied());
                     }
                 }
@@ -83,6 +86,7 @@ impl Root {
     /// Convert a native path back into a portable, export-relative path.
     pub(crate) fn virtual_path(&self, path: &Path) -> io::Result<String> {
         self.check(path)?;
+        let path = unverbatim(path);
         let relative = path
             .strip_prefix(&self.path)
             .map_err(|_outside_export| denied())?;

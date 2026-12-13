@@ -203,11 +203,16 @@ impl ConnectionPanel {
                     .border_color(theme::line())
                     .py_2()
                     .child(
-                        div().flex_1().min_w_0().child(entry.label.clone()).child(
-                            div()
-                                .text_color(theme::text_muted())
-                                .child(entry.url.clone()),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w(gpui::px(240.))
+                            .overflow_hidden()
+                            .child(entry.label.clone())
+                            .child(
+                                div()
+                                    .text_color(theme::text_muted())
+                                    .child(entry.url.clone()),
+                            ),
                     )
                     .child(
                         Button::new(("open-remote", id), "Open")
@@ -237,21 +242,102 @@ impl ConnectionPanel {
     }
 }
 
-impl Render for ConnectionPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().id("connections-panel").flex().flex_col().gap_2().max_h(gpui::px(520.)).overflow_y_scroll().p_3().border_b_1().border_color(theme::line())
-            .child(div().text_size(gpui::px(18.)).child("SFTP / WebDAV connections"))
-            .child(self.label.clone()).child(self.url.clone()).child(self.username.clone()).child(self.password.clone())
+impl ConnectionPanel {
+    fn controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .gap_2()
+            .child(
+                Button::new(
+                    "allow-http",
+                    if self.allow_http {
+                        "[x] HTTP credentials allowed (unencrypted)"
+                    } else {
+                        "[ ] Allow HTTP credentials (unencrypted)"
+                    },
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.allow_http = !this.allow_http;
+                    cx.notify();
+                })),
+            )
+            .child(
+                Button::new(
+                    "remember-credentials",
+                    if self.remember {
+                        "[x] Remember in server OS keychain"
+                    } else {
+                        "[ ] Remember in server OS keychain"
+                    },
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.remember = !this.remember;
+                    cx.notify();
+                })),
+            )
+            .child(
+                Button::new(
+                    "connect",
+                    if self.busy {
+                        "Connecting…"
+                    } else {
+                        "Connect"
+                    },
+                )
+                .disabled(self.busy)
+                .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+            )
+    }
+
+    fn key_confirmation(&self, key: &HostKeyChallenge, cx: &mut Context<Self>) -> gpui::Div {
+        div().flex().flex_col().flex_shrink_0().gap_2().p_3().border_1().border_color(theme::line())
+            .when(key.changed, |view| view.child("HOST KEY CHANGED: compare this fingerprint with the server administrator before continuing."))
+            .child(format!("{} · {}", key.host, key.algorithm))
+            .child(key.fingerprint.clone())
             .child(div().flex().flex_wrap().gap_2()
-                .child(Button::new("allow-http",if self.allow_http{"☑ HTTP credentials allowed (unencrypted)"}else{"☐ Allow HTTP credentials (unencrypted)"}).on_click(cx.listener(|this,_,_,cx|{this.allow_http = !this.allow_http;cx.notify();})))
-                .child(Button::new("remember-credentials",if self.remember{"☑ Remember in server OS keychain"}else{"☐ Remember in server OS keychain"}).on_click(cx.listener(|this,_,_,cx|{this.remember = !this.remember;cx.notify();})))
-                .child(Button::new("connect",if self.busy{"Connecting…"}else{"Connect"}).disabled(self.busy).on_click(cx.listener(|this,_,_,cx|this.connect(cx)))))
-            .when_some(self.pending.as_ref(),|view,key|view.child(div().flex().flex_col().gap_2().p_3().border_1().border_color(theme::line())
-                .when(key.changed,|view|view.child("HOST KEY CHANGED: compare this fingerprint with the server administrator before continuing."))
-                .child(format!("{} · {}",key.host,key.algorithm)).child(key.fingerprint.clone())
-                .child(div().flex().gap_2()
-                    .child(Button::new("trust-host-key","Trust this key and reconnect").disabled(self.busy).on_click(cx.listener(|this,_,_,cx|this.confirm_key(true,cx))))
-                    .child(Button::new("reject-host-key","Cancel").disabled(self.busy).on_click(cx.listener(|this,_,_,cx|this.confirm_key(false,cx)))))))
-            .child(self.message.clone()).children(self.saved(cx))
+                .child(Button::new("trust-host-key", "Trust this key and reconnect")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.confirm_key(true, cx))))
+                .child(Button::new("reject-host-key", "Cancel")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.confirm_key(false, cx)))))
+    }
+}
+
+impl Render for ConnectionPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let height = (window.bounds().size.height * 0.5).min(gpui::px(480.));
+        div()
+            .id("connections-panel")
+            .h(height)
+            .flex_shrink_0()
+            .overflow_y_scroll()
+            .border_b_1()
+            .border_color(theme::line())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .p_3()
+                    .child(
+                        div()
+                            .text_size(gpui::px(18.))
+                            .child("SFTP / WebDAV connections"),
+                    )
+                    .child(self.label.clone())
+                    .child(self.url.clone())
+                    .child(self.username.clone())
+                    .child(self.password.clone())
+                    .child(self.controls(cx))
+                    .when_some(self.pending.as_ref(), |view, key| {
+                        view.child(self.key_confirmation(key, cx))
+                    })
+                    .child(self.message.clone())
+                    .children(self.saved(cx)),
+            )
     }
 }

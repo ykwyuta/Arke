@@ -14,6 +14,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,7 +23,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --profile web-dev -p arke-server -p arke-protocol -p arke-types --all-targets -- -D warnings
-      - run: cargo test --locked --profile web-dev -p arke-protocol -p arke-client -p arke-server
+      - run: cargo test --locked --profile web-dev -p arke-protocol -p arke-client -p arke-server -- --nocapture
+        timeout-minutes: 8
       - run: cargo test --locked --profile web-dev -p arke-core --lib filetype::tests
       - run: cargo test --locked --profile web-dev -p arke-core --lib selection::tests
       - run: cargo test --locked --profile web-dev -p arke-formats --lib highlight::tests

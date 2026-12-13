@@ -41,6 +41,14 @@ impl Service {
     pub fn with_state(root: &Path, state: Option<&Path>) -> std::io::Result<Self> {
         let root = Arc::new(Root::new(root)?);
         let connections = Arc::new(Connections::new(state)?);
+        if let Some(state) = state
+            && root.virtual_path(&state.canonicalize()?).is_ok()
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Connection state must be outside the exported folder",
+            ));
+        }
         Ok(Self {
             jobs: Jobs::new(Arc::clone(&root), Arc::clone(&connections))?,
             connections,

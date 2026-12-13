@@ -161,7 +161,8 @@ impl Connections {
             Err(RemoteError::HostKeyChanged(key)) => return Ok(self.challenge(key, true)),
             Err(error) => return Err(remote_error(error)),
         }
-        let url = url.to_string();
+        // Saved URLs are user-input URLs: escape literal percent signs before re-parsing.
+        let url = url.to_string().replace('%', "%25");
         let mut entries = self.entries.lock();
         let id = entries.values().find(|entry| entry.url == url).map_or_else(
             || self.next.fetch_add(1, Ordering::Relaxed),

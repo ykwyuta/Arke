@@ -1,8 +1,8 @@
 # Arke's Rust server and browser client
 
-The web implementation is being migrated from the separate Python/JavaScript file manager
-to the same Rust engines and GPUI controls as the native app. **This is an in-progress
-migration, not yet full native feature parity.** See the acceptance matrix below.
+The web interface uses Rust on both sides: the same native Arke engines on the server,
+and GPUI compiled to WebAssembly in the browser. **Full native feature parity is still in
+progress.** The acceptance matrix distinguishes implemented features from remaining work.
 
 ## Architecture
 
@@ -29,7 +29,9 @@ The protocol has no GPUI types, OS paths, native handles or dependency on `arke-
 The service uses `RealFs`, Arke query parsing/filtering, native sorting, `SearchService`
 (including content search) and the native format text decoder. Jobs call the existing
 Windows `fileops` or Linux `file_ops` engine, including its cancellation, conflict protection
-and undo records. These behaviors are not rewritten in the browser or server.
+and undo records. Office models are shared through `arke-types`; the original Office parsers,
+RAW embedded-JPEG extraction, orientation handling and photo metadata stay on the host.
+SFTP and WebDAV use the original `arke-remote::Remotes` hub and the platform transport.
 
 ## Build and run
 
@@ -92,9 +94,9 @@ A compiled dependency alone does not make its features available remotely.
 | Directory | Native listing, sorting, query parser and filtering | Incremental watcher events, full sorting/grouping, columns/photos views |
 | Search | Native recursive/name/content search and cancellable snapshots | Index service integration, ranking/history, live index status |
 | Operations | Native copy/move/rename/mkdir/recycle/undo, queued jobs, cancellation | Conflict dialogs, batch rename, redo, queue pause, verify, shelf |
-| Transfers | Streamed uploads and file downloads with HTTP ranges | Directory downloads, drag/drop, upload progress |
-| Preview | Native bounded text decoding | Share native Office/PDF/RAW/archive/media preview pipeline and controls |
-| Places | One explicit local export | Remote routing, SFTP/WebDAV, credential/host-key dialogs, devices |
+| Transfers | Streamed local/remote uploads and downloads; HTTP ranges for local files | Directory downloads, drag/drop, upload progress |
+| Preview | Native text, DOCX, XLSX, PPTX (and OOXML variants), images and embedded-JPEG RAW; sheet selection, slide navigation and zoom | PDF/archive/audio/video controls and remaining native preview commands |
+| Places | Explicit local export, SFTP/WebDAV saved locations, connect/reconnect/disconnect/remove, credentials and observed SSH host-key confirmation | Device support and remaining native connection settings |
 | Settings | Native UI theme in memory | Shared settings/workspaces, persistence, localization and accessibility checks |
 | OS integration | Server uses its host's native file engine | Expose supported host features with explicit capability negotiation |
 
@@ -106,6 +108,44 @@ Jobs and undo metadata are kept in memory until restart, at most 256 jobs per pr
 There are at most 16 retained searches; clients cancel completed/superseded searches.
 Partial native operations retain their undo metadata and report errors. Arbitrary programs,
 terminals and shell extensions are not exposed as remotely executable commands.
+
+## Office / RAW previews and remote connections
+
+Select a file and press Space or choose Quick Look. Office files are parsed by the desktop
+parser, not executed or converted by an external Office process. Document styles, lists and
+tables are displayed; spreadsheets have sheet buttons and formatted cells; presentations
+have slide navigation. This preserves the native text-oriented preview, not full Office
+application rendering. Legacy binary DOC/XLS/PPT and OpenDocument files remain unsupported by the native Office parser.
+Native size/row/slide limits still apply (Office file cap: 50 MiB). RAW shows its supported
+embedded JPEG, upright, plus available EXIF metadata; it does not develop sensor data.
+
+Choose Connections, enter an SFTP or HTTP(S) WebDAV folder URL and credentials, then Connect.
+For a new or changed SSH key, compare the displayed algorithm and SHA256 fingerprint and
+explicitly trust it. The browser cannot submit arbitrary trusted key material. Saved locations
+can be opened, edited/reconnected, disconnected or removed. An empty password uses the
+native saved credential or SSH agent when available. Password fields are masked.
+
+The server stores connection labels/URLs and known hosts under the platform's Arke `web`
+state directory. Override it with `--state /private/arke-web`; keep it outside the exported
+root. `--ephemeral` disables persistence and credential saving. Connection JSON contains no
+passwords; Remember uses Linux Secret Service or Windows Credential Manager on the **server**.
+Linux credential saving needs an unlocked Secret Service session. Host-key trust and
+connection labels persist independently of credential saving; a restarted server requires
+reconnection. Credentials and connection access are shared by all authorized Cloudflare users.
+
+SFTP and WebDAV locations support listing, native filters/name search, previews, file upload/
+download, folders, rename, copy and move (including between local and remote locations).
+Like the desktop, recursive **content search is unavailable on SFTP/WebDAV**. HTTP WebDAV
+requires explicit permission to send unencrypted credentials, except for the native engine's
+loopback exception. HTTPS certificate verification stays enabled.
+
+Remote uploads use exclusive SFTP create or WebDAV `If-None-Match: *`; existing files are
+not replaced. Downloads stream through bounded buffers. Uploads have the same 64 MiB HTTP
+limit as local uploads. Remote previews use the native 32 MiB cache limit. Cross-location
+copies spool one file at a time to private temporary storage and do not follow links. Moves
+delete each source only after its copy completes. Remote jobs have cancellation/progress
+but no undo; cancellation or a failure can leave completed files/folders. Remote deletion
+is permanent and the browser asks for confirmation. Local recycle/undo behavior is unchanged.
 
 ## Verification
 
@@ -119,7 +159,10 @@ cargo build --locked --profile web-dev -p arke-client --target wasm32-unknown-un
 The CI workflow runs native service tests on Windows and Linux and builds the WASM client.
 Tests use disposable exports. They cover protocol/version validation, root confinement,
 native filtering, UTF-16 previews, native content search, copy/move/rename/undo and HTTP
-same-origin protections.
+same-origin protections. Additional tests run real loopback SFTP/WebDAV servers, verify
+observed-key trust, saved-location reload and credential redaction, remote previews/search,
+local/remote file jobs and no-clobber transfers. Office and RAW fixtures verify structured
+models, sheet selection, slide order and image orientation.
 
 
 For the optional real-browser smoke test, install Playwright 1.62.1 and Chromium, export a
@@ -138,3 +181,17 @@ WASM build; production deployment should use an optimized WASM build.
 The Source button links to the fork's source. Set `ARKE_WEB_SOURCE_URL` when building a
 modified deployment to point to its corresponding source revision. The font copyright
 and OFL license ship at `/OFL.txt` in addition to the source repository.
+
+
+To exercise the new features in Chromium, create a fresh disposable fixture (the command
+refuses an existing directory), keep its test servers running, then start Arke with its
+printed `root` and a separate temporary `--state` directory:
+
+```sh
+cargo run --profile web-dev -p arke-server --example web_fixture -- /tmp/arke-web-fixture
+# In another terminal, start arke-server with the printed root, then:
+ARKE_WEB_URL=http://127.0.0.1:3000 ARKE_TEST_DAV=http://127.0.0.1:PORT/ ARKE_TEST_SFTP=sftp://127.0.0.1:PORT/ node web/feature-smoke.cjs
+```
+
+The fixture contains only generated Office/RAW examples and the test credentials `arke` /
+`correct horse`. Never point these fixture servers at user data.
