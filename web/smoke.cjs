@@ -30,13 +30,16 @@ const assert = require('node:assert/strict');
     await page.locator('canvas').waitFor();
     await page.waitForTimeout(300);
     // Coordinates come from a 1440x960 capture of the actual GPUI canvas.
-    await page.mouse.click(180, 284);
+    const root = replies.find(reply => reply.Ok?.kind === 'listing' && reply.Ok.data.path === '/').Ok.data;
+    const welcome = root.entries.findIndex(entry => entry.name === 'Welcome.txt');
+    await page.mouse.click(180, 249 + welcome * 36);
+    await page.waitForTimeout(150);
     await page.keyboard.press('Space');
     await wait(() => replies.some(reply => reply.Ok?.kind === 'preview' && reply.Ok.data.text.includes('Arke')));
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
     // Open a directory with the original GPUI double-click path.
-    await page.mouse.dblclick(150, 249);
+    await page.mouse.dblclick(150, 249, { delay: 100 });
     await wait(() => listing('/Documents', 'report2.txt'));
     await page.waitForTimeout(200);
     const latest = replies.filter(reply => reply.Ok?.kind === 'listing' && reply.Ok.data.path === '/Documents').at(-1);
