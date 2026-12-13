@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use arke_core::index_query::{Clock, Query};
-use arke_core::{Fs, SearchService, SortColumn, SortSpec};
+use arke_core::{Fs, SearchService};
 use arke_protocol::{
     Capabilities, Command, Entry, Failure, Listing, Reply, Request, Response, SearchSnapshot,
     VERSION,
@@ -26,6 +26,9 @@ struct Search {
 pub struct Service {
     pub(crate) root: Arc<Root>,
     jobs: Jobs,
+    plans: crate::plans::Plans,
+    watches: crate::watches::Watches,
+    workspace: crate::workspace::Workspace,
     pub(crate) connections: Arc<Connections>,
     searches: Mutex<HashMap<u64, Search>>,
     next_search: AtomicU64,
@@ -52,6 +55,9 @@ impl Service {
         Ok(Self {
             jobs: Jobs::new(Arc::clone(&root), Arc::clone(&connections))?,
             connections,
+            watches: crate::watches::Watches::default(),
+            plans: crate::plans::Plans::default(),
+            workspace: crate::workspace::Workspace::new(state)?,
             root,
             searches: Mutex::default(),
             next_search: AtomicU64::new(1),
@@ -73,27 +79,52 @@ impl Service {
 
     fn execute(&self, command: Command) -> Result<Reply, Failure> {
         match command {
-            Command::Capabilities => Ok(Reply::Capabilities(Capabilities {
-                protocol: VERSION,
-                os: std::env::consts::OS.into(),
-                features: [
-                    "listing",
-                    "native_filter",
-                    "recursive_search",
-                    "content_search",
-                    "text_preview",
-                    "office_preview",
-                    "raw_preview",
-                    "remote_connections",
-                    "native_file_operations",
-                    "native_undo",
-                    "job_cancel",
-                    "upload",
-                    "download",
-                ]
-                .map(String::from)
-                .into(),
-            })),
+            Command::PlanCopy {
+                paths,
+                destination,
+                moving,
+            } => {
+                let plan = self.plans.scan(&self.root, paths, destination, moving)?;
+                if plan.conflicts.is_empty() {
+                    self.apply_copy(plan.id, vec![])
+                } else {
+                    Ok(Reply::CopyPlan(plan))
+                }
+            }
+            Command::ApplyCopy { plan, choices } => self.apply_copy(plan, choices),
+            Command::DiscardCopy { plan } => {
+                self.plans.discard(plan);
+                Ok(Reply::Done)
+            }
+            Command::PauseQueue { paused } => {
+                self.jobs.pause(paused);
+                Ok(Reply::Done)
+            }
+            Command::Checksum { path } => self.checksum(path),
+            Command::Watch { path } => self.watches.start(&self.root, &path),
+            Command::WatchStatus { watches } => Ok(self.watches.status(&watches)),
+            Command::Unwatch { watch } => {
+                self.watches.remove(watch);
+                Ok(Reply::Done)
+            }
+            Command::Properties { path } => self.properties(&path),
+            Command::Preferences(value) => self.workspace.preferences(value),
+            Command::Browse {
+                path,
+                query,
+                options,
+            } => self.list_with(&path, &query, &options),
+            Command::IndexStatus => self.index_status(),
+            Command::RebuildIndex => {
+                self.workspace.index(&self.root)?.rebuild();
+                Ok(Reply::Done)
+            }
+            Command::IndexedSearch { query, hidden } => self.indexed_search(query, hidden),
+            Command::PreviewPage { path, page } => {
+                let local = self.preview_path(&path)?;
+                crate::rich_preview::pdf(&local, page)
+            }
+            Command::Capabilities => Ok(Self::capabilities()),
             Command::List {
                 path,
                 query,
@@ -112,6 +143,7 @@ impl Service {
                 let entry = self.root.stat(&path).map_err(io_failure)?;
                 Ok(Reply::Entry(self.entry(&entry, &path)?))
             }
+            Command::Thumbnail { path } => self.thumbnail(path),
             Command::Preview { path } => self.preview(&path, 0),
             Command::PreviewSheet { path, index } => self.preview(&path, index),
             Command::Remote(command) => self.connections.command(command),
@@ -146,7 +178,149 @@ impl Service {
         }
     }
 
+    fn apply_copy(
+        &self,
+        plan: u64,
+        choices: Vec<arke_protocol::ConflictChoice>,
+    ) -> Result<Reply, Failure> {
+        match self.plans.apply(plan, choices)? {
+            Some((operation, original)) => self
+                .jobs
+                .submit_planned(operation, original)
+                .map(Reply::JobStarted),
+            None => Ok(Reply::Done),
+        }
+    }
+
+    fn capabilities() -> Reply {
+        Reply::Capabilities(Capabilities {
+            protocol: VERSION,
+            os: std::env::consts::OS.into(),
+            features: [
+                "listing",
+                "native_filter",
+                "recursive_search",
+                "content_search",
+                "text_preview",
+                "office_preview",
+                "raw_preview",
+                "remote_connections",
+                "native_file_operations",
+                "native_undo",
+                "job_cancel",
+                "upload",
+                "download",
+                "workspace_persistence",
+                "indexed_search",
+                "directory_watches",
+                "thumbnails",
+                "markdown_preview",
+                "archive_preview",
+                "media_preview",
+                "properties",
+                "sha256",
+                "batch_rename",
+                "conflict_resolution",
+                "native_redo",
+                "queue_pause",
+                "archive_create_extract",
+                "copy_verification",
+            ]
+            .map(String::from)
+            .into(),
+        })
+    }
+
+    fn checksum(&self, path: String) -> Result<Reply, Failure> {
+        let local = self.preview_path(&path)?;
+        let entry = arke_core::RealFs.stat(&local).map_err(io_failure)?;
+        let value = arke_core::checksum::hash_file(
+            &arke_core::RealFs,
+            &local,
+            entry.size,
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .map_err(io_failure)?
+        .ok_or_else(|| Failure::new("cancelled", "Checksum cancelled"))?;
+        Ok(Reply::Properties(arke_protocol::Properties {
+            path,
+            fields: vec![("SHA-256".into(), value)],
+        }))
+    }
+
+    fn index_status(&self) -> Result<Reply, Failure> {
+        let status = self.workspace.index(&self.root)?.status();
+        Ok(Reply::IndexStatus(arke_protocol::IndexStatus {
+            count: status.count,
+            building: status.scanning.is_some(),
+            scanned: status.scanning.unwrap_or(0),
+            waiting: status.waiting,
+            partial: status.partial,
+        }))
+    }
+
+    fn indexed_search(&self, query: String, hidden: bool) -> Result<Reply, Failure> {
+        if Query::parse(&query, clock()).content.is_some() {
+            return Err(Failure::new(
+                "search_required",
+                "Use recursive search for file contents",
+            ));
+        }
+        let entries = self
+            .workspace
+            .index(&self.root)?
+            .search(&query, clock(), 1000, hidden)
+            .iter()
+            .filter_map(|hit| {
+                self.root
+                    .stat(&hit.path)
+                    .ok()
+                    .and_then(|entry| self.entry(&entry, &hit.path).ok())
+            })
+            .collect();
+        Ok(Reply::Listing(Listing {
+            path: "/".into(),
+            entries,
+        }))
+    }
+
+    fn thumbnail(&self, path: String) -> Result<Reply, Failure> {
+        let local = self.preview_path(&path)?;
+        let image = if arke_formats::raw::is_raw_extension(
+            local
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or_default(),
+        ) {
+            arke_core::thumbs::raw_photo(&arke_core::RealFs, &local, 256)
+                .map(|p| p.image)
+                .ok_or_else(|| Failure::new("image", "No embedded thumbnail"))?
+        } else {
+            let bytes = self.root_or_cached_read(&path, &local)?;
+            arke_core::thumbs::decode_photo(&bytes, 256)
+                .map_err(|e| Failure::new("image", e.to_string()))?
+                .image
+        };
+        crate::rich_preview::image(&image).map(Reply::Image)
+    }
     fn list(&self, path: &str, query: &str, hidden: bool) -> Result<Reply, Failure> {
+        self.list_with(
+            path,
+            query,
+            &arke_protocol::ViewOptions {
+                hidden,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn list_with(
+        &self,
+        path: &str,
+        query: &str,
+        options: &arke_protocol::ViewOptions,
+    ) -> Result<Reply, Failure> {
         let remote = path.starts_with(PREFIX);
         let mut entries = if remote {
             self.connections.list(path)?
@@ -158,7 +332,7 @@ impl Service {
                 .collect::<std::io::Result<Vec<_>>>()
                 .map_err(io_failure)?
         };
-        if !hidden {
+        if !options.hidden {
             entries.retain(|entry| !entry.concealed(false) && !entry.name.starts_with('.'));
         }
         let query = Query::parse(query, clock());
@@ -171,7 +345,25 @@ impl Service {
         if let Some(filtered) = arke_core::filter::filter_by_query(&entries, &query) {
             entries = filtered;
         }
-        SortSpec::by(SortColumn::Name, true, false).sort(&mut entries);
+        entries = if remote {
+            let fs = arke_remote::RoutingFs::new(
+                Arc::<Root>::clone(&self.root),
+                self.connections.hub()?,
+            );
+            crate::workspace::sorted(
+                &fs,
+                &self.connections.resolve(path)?.to_path(),
+                &entries,
+                options,
+            )
+        } else {
+            crate::workspace::sorted(
+                self.root.as_ref(),
+                &self.root.resolve(path, false).map_err(io_failure)?,
+                &entries,
+                options,
+            )
+        };
         let entries = if remote {
             entries
                 .iter()
@@ -193,6 +385,76 @@ impl Service {
             path: path.into(),
             entries,
         }))
+    }
+
+    fn properties(&self, path: &str) -> Result<Reply, Failure> {
+        let (fs, local): (Arc<dyn Fs>, std::path::PathBuf) = if path.starts_with(PREFIX) {
+            let url = self.connections.resolve(path)?;
+            (
+                Arc::new(arke_remote::RoutingFs::new(
+                    Arc::<Root>::clone(&self.root),
+                    self.connections.hub()?,
+                )),
+                url.to_path(),
+            )
+        } else {
+            (
+                Arc::<Root>::clone(&self.root),
+                self.root.resolve(path, false).map_err(io_failure)?,
+            )
+        };
+        let entry = fs.stat(&local).map_err(io_failure)?;
+        let mut fields = vec![
+            ("Name".into(), entry.name.to_string()),
+            ("Location".into(), path.into()),
+            ("Type".into(), arke_core::format::type_label(&entry)),
+            ("Size".into(), arke_core::format::format_size(entry.size)),
+            ("Attributes".into(), entry.attributes_shown().into()),
+            ("Permissions".into(), format!("{:o}", entry.mode & 0o7777)),
+        ];
+        for (name, time) in [("Modified", entry.modified), ("Created", entry.created)] {
+            if let Some([year, month, day, hour, minute, second]) =
+                time.and_then(crate::archive_ops::local_time)
+            {
+                fields.push((
+                    name.into(),
+                    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"),
+                ));
+            }
+        }
+        if entry.is_dir_like()
+            && let Some(total) = arke_core::dirsize::dir_size(
+                fs.as_ref(),
+                &local,
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+        {
+            fields.push(("Folder bytes".into(), total.bytes.to_string()));
+            fields.push(("Files".into(), total.files.to_string()));
+            fields.push(("Partial".into(), total.partial.to_string()));
+        }
+        Ok(Reply::Properties(arke_protocol::Properties {
+            path: path.into(),
+            fields,
+        }))
+    }
+
+    fn root_or_cached_read(&self, path: &str, local: &Path) -> Result<Vec<u8>, Failure> {
+        if path.starts_with(PREFIX) {
+            arke_core::RealFs
+                .read(local, 64 * 1024 * 1024)
+                .map_err(io_failure)
+        } else {
+            self.root.read(local, 64 * 1024 * 1024).map_err(io_failure)
+        }
+    }
+
+    fn preview_path(&self, path: &str) -> Result<std::path::PathBuf, Failure> {
+        if path.starts_with(PREFIX) {
+            self.connections.local_preview(path)
+        } else {
+            self.root.resolve(path, false).map_err(io_failure)
+        }
     }
 
     fn preview(&self, path: &str, index: usize) -> Result<Reply, Failure> {

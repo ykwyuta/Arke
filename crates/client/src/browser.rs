@@ -18,6 +18,28 @@ use wasm_bindgen::prelude::*;
 
 use crate::{Client, transport::Fetch};
 
+mod live;
+mod state;
+mod tools;
+mod views;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    View,
+    Tools,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Persistence {
+    Idle,
+    Saving,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QueueState {
+    Running,
+    Paused,
+}
+
 type Remote = Rc<Client<Fetch>>;
 
 struct Navigation {
@@ -28,6 +50,8 @@ struct Navigation {
 }
 
 struct Pane {
+    watch: Option<arke_protocol::WatchStatus>,
+    watch_path: String,
     listing: Rc<Listing>,
     selected: Selection<Entry>,
     history: Vec<String>,
@@ -55,6 +79,8 @@ impl Drop for UploadPicker {
 
 struct Browser {
     remote: Remote,
+    thumbnails: std::collections::HashMap<String, Option<std::sync::Arc<gpui::Image>>>,
+    listings: std::collections::HashMap<String, Rc<Listing>>,
     tabs: Vec<Tab>,
     tab: usize,
     active: usize,
@@ -66,8 +92,20 @@ struct Browser {
     connections: Option<Entity<crate::connections::ConnectionPanel>>,
     connection_events: Option<Subscription>,
     jobs: Vec<arke_protocol::Job>,
+    conflicts: Option<Entity<crate::conflicts::ConflictPanel>>,
+    conflict_events: Option<Subscription>,
     focus: FocusHandle,
     dark: bool,
+    preferences: arke_protocol::Preferences,
+    state_loaded: bool,
+    state_generation: u64,
+    persistence: Persistence,
+    load_generation: u64,
+    panel: Option<Panel>,
+    queue_state: QueueState,
+    properties: Option<arke_protocol::Properties>,
+    indexed: bool,
+    index_status: Option<arke_protocol::IndexStatus>,
     upload_picker: Option<UploadPicker>,
 }
 
@@ -94,6 +132,8 @@ impl Browser {
         window.focus(&focus, cx);
         let mut browser = Self {
             remote: Rc::new(Client::new(Fetch)),
+            thumbnails: std::collections::HashMap::default(),
+            listings: std::collections::HashMap::default(),
             tabs: vec![],
             tab: 0,
             active: 0,
@@ -105,11 +145,24 @@ impl Browser {
             connections: None,
             connection_events: None,
             jobs: vec![],
+            conflicts: None,
+            conflict_events: None,
             focus,
             dark: false,
+            preferences: arke_protocol::Preferences::default(),
+            state_loaded: false,
+            state_generation: 0,
+            persistence: Persistence::Idle,
+            load_generation: 0,
+            panel: None,
+            queue_state: QueueState::Running,
+            properties: None,
+            indexed: false,
+            index_status: None,
             upload_picker: Self::make_upload_picker(cx),
         };
         browser.add_tab(window, cx);
+        browser.restore_state(window, cx);
         browser.poll(cx);
         browser
     }
@@ -178,6 +231,8 @@ impl Browser {
                 },
             ));
             Pane {
+                watch: None,
+                watch_path: String::new(),
                 listing: Rc::new(Listing {
                     path: "/".into(),
                     entries: vec![],
@@ -202,23 +257,29 @@ impl Browser {
     }
 
     fn load(&mut self, tab: usize, pane: usize, cx: &mut Context<Self>) {
+        self.load_generation += 1;
         let state = &mut self.tabs[tab].panes[pane];
-        state.generation += 1;
+        state.generation = self.load_generation;
         let generation = state.generation;
         let query = state.search_input.read(cx).text().to_owned();
         let path = state.listing.path.clone();
         let recursive = !query.is_empty() && (state.recursive || query.contains("content:"));
-        let command = if recursive {
+        let command = if self.indexed && !query.is_empty() {
+            Command::IndexedSearch {
+                query,
+                hidden: self.preferences.view.hidden,
+            }
+        } else if recursive {
             Command::Search {
                 path: path.clone(),
                 query,
-                hidden: false,
+                hidden: self.preferences.view.hidden,
             }
         } else {
-            Command::List {
+            Command::Browse {
                 path: path.clone(),
                 query,
-                hidden: false,
+                options: self.preferences.view.clone(),
             }
         };
         let remote = Rc::clone(&self.remote);
@@ -266,7 +327,14 @@ impl Browser {
                     Ok(Reply::Listing(listing)) => {
                         state.selected.retain_visible(&listing.entries);
                         state.listing = Rc::new(listing);
+                        if this.listings.len() > 64 {
+                            this.listings.clear();
+                        }
+                        this.listings
+                            .insert(state.listing.path.clone(), Rc::clone(&state.listing));
+                        let path = state.listing.path.clone();
                         this.message = format!("{} items", state.listing.entries.len());
+                        this.watch(tab, pane, path, cx);
                     }
                     Ok(_) => this.message = "Unexpected service response".into(),
                     Err(error) => this.message = error.message,
@@ -357,6 +425,7 @@ impl Browser {
             pane.position += 1;
         }
         self.load(self.tab, self.active, cx);
+        self.save_state(cx);
         cx.notify();
     }
 
@@ -382,11 +451,51 @@ impl Browser {
     }
 
     fn operate(&mut self, operation: Operation, cx: &mut Context<Self>) {
+        let command = match operation {
+            Operation::Copy { paths, destination }
+                if !destination.starts_with("remote://")
+                    && paths.iter().all(|p| !p.starts_with("remote://")) =>
+            {
+                Command::PlanCopy {
+                    paths,
+                    destination,
+                    moving: false,
+                }
+            }
+            Operation::Move { paths, destination }
+                if !destination.starts_with("remote://")
+                    && paths.iter().all(|p| !p.starts_with("remote://")) =>
+            {
+                Command::PlanCopy {
+                    paths,
+                    destination,
+                    moving: true,
+                }
+            }
+            operation => Command::Operate(operation),
+        };
         let remote = Rc::clone(&self.remote);
         cx.spawn(async move |this, cx| {
-            let result = remote.execute(Command::Operate(operation)).await;
+            let result = remote.execute(command).await;
             let _ = this.update(cx, |this, cx| {
                 this.message = match result {
+                    Ok(Reply::CopyPlan(plan)) => {
+                        let panel = cx.new(|_| {
+                            crate::conflicts::ConflictPanel::new(Rc::clone(&remote), plan)
+                        });
+                        this.conflict_events = Some(cx.subscribe(
+                            &panel,
+                            |this, _, event: &crate::conflicts::Resolved, cx| {
+                                this.message.clone_from(&event.0);
+                                this.conflicts = None;
+                                this.conflict_events = None;
+                                cx.notify();
+                            },
+                        ));
+                        this.conflicts = Some(panel);
+                        "Choose how to resolve name conflicts".into()
+                    }
+                    Ok(Reply::Done) => "No files selected".into(),
                     Ok(Reply::JobStarted(id)) => format!("Queued operation {id}"),
                     Ok(_) => "Unexpected service response".into(),
                     Err(error) => error.message,
@@ -401,9 +510,42 @@ impl Browser {
         let remote = Rc::clone(&self.remote);
         cx.spawn(async move |this, cx| {
             loop {
+                let ids = this
+                    .update(cx, |this, _| {
+                        this.tabs
+                            .iter()
+                            .flat_map(|tab| tab.panes.iter())
+                            .filter_map(|pane| pane.watch.as_ref().map(|w| w.id))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let watches = if ids.is_empty() {
+                    None
+                } else {
+                    remote
+                        .execute(Command::WatchStatus { watches: ids })
+                        .await
+                        .ok()
+                };
                 let result = remote.execute(Command::Jobs).await;
+                let index = if this
+                    .update(cx, |this, _| {
+                        this.indexed || this.panel == Some(Panel::View)
+                    })
+                    .unwrap_or(false)
+                {
+                    remote.execute(Command::IndexStatus).await.ok()
+                } else {
+                    None
+                };
                 if this
                     .update(cx, |this, cx| {
+                        if let Some(Reply::Watches(watches)) = watches {
+                            this.changed(watches, cx);
+                        }
+                        if let Some(Reply::IndexStatus(status)) = index {
+                            this.index_status = Some(status);
+                        }
                         if let Ok(Reply::Jobs(jobs)) = result {
                             let changed = jobs.len() != this.jobs.len()
                                 || jobs.iter().zip(&this.jobs).any(|(a, b)| a.state != b.state);
@@ -534,6 +676,40 @@ impl Browser {
             Operation::Mkdir {
                 path: format!("{}/{}", pane.listing.path.trim_end_matches('/'), name),
             }
+        } else if selected.len() > 1 {
+            let entries: Vec<_> = pane
+                .listing
+                .entries
+                .iter()
+                .filter(|entry| pane.selected.contains(&entry.name))
+                .collect();
+            let exts: Vec<String> = entries
+                .iter()
+                .map(|entry| {
+                    if entry.directory {
+                        String::new()
+                    } else {
+                        entry
+                            .name
+                            .rsplit_once('.')
+                            .filter(|(stem, _)| !stem.is_empty())
+                            .map_or(String::new(), |(_, ext)| format!(".{ext}"))
+                    }
+                })
+                .collect();
+            let stem = std::path::Path::new(&name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&name);
+            let refs: Vec<_> = exts.iter().map(String::as_str).collect();
+            Operation::RenameMany {
+                items: entries
+                    .iter()
+                    .zip(arke_types::names::batch_names(stem, &refs))
+                    .filter(|(entry, name)| entry.name.as_ref() != name)
+                    .map(|(entry, name)| (entry.path.clone(), name))
+                    .collect(),
+            }
         } else if let Some(path) = selected.first() {
             Operation::Rename {
                 path: path.clone(),
@@ -616,7 +792,7 @@ impl Browser {
             }))
     }
 
-    fn pane_view(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn pane_view(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = &self.tabs[self.tab].panes[index];
         let listing = Rc::clone(&pane.listing);
         let tab = self.tab;
@@ -676,8 +852,12 @@ impl Browser {
                     .child(div().flex_1().child("Name"))
                     .child(div().w_24().child("Size")),
             )
-            .child(
-                uniform_list(
+            .child(match self.preferences.view.mode {
+                arke_protocol::ViewMode::Icons | arke_protocol::ViewMode::Photos => {
+                    self.grid_view(index, window, cx).into_any_element()
+                }
+                arke_protocol::ViewMode::Columns => self.columns_view(index, cx).into_any_element(),
+                arke_protocol::ViewMode::Details => uniform_list(
                     ("files", index),
                     listing.entries.len(),
                     cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
@@ -686,9 +866,11 @@ impl Browser {
                             .collect()
                     }),
                 )
-                .flex_1(),
-            )
+                .flex_1()
+                .into_any_element(),
+            })
     }
+
     fn copy(&mut self, moving: bool, cx: &mut Context<Self>) {
         self.clipboard = Some((self.selected(), moving));
         cx.notify();
@@ -851,9 +1033,28 @@ impl Browser {
                 this.active = 0;
                 cx.notify();
             })),
+            Button::new("tools", "Tools").on_click(cx.listener(|this, _, _, cx| {
+                this.panel = if this.panel == Some(Panel::Tools) {
+                    None
+                } else {
+                    Some(Panel::Tools)
+                };
+                cx.notify();
+            })),
+            Button::new("view-options", "View & workspace").on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.panel = if this.panel == Some(Panel::View) {
+                        None
+                    } else {
+                        Some(Panel::View)
+                    };
+                    cx.notify();
+                },
+            )),
             Button::new("theme", "Theme").on_click(cx.listener(|this, _, _, cx| {
                 this.dark = !this.dark;
                 theme::set_dark(this.dark);
+                this.save_state(cx);
                 cx.notify();
             })),
         ]
@@ -878,6 +1079,11 @@ impl Browser {
                         job.total,
                         job.error.as_deref().unwrap_or("")
                     ))
+                    .when(job.can_redo, |row| {
+                        row.child(Button::new(("redo", id), "Redo").on_click(cx.listener(
+                            move |this, _, _, cx| this.operate(Operation::Redo { job: id }, cx),
+                        )))
+                    })
                     .when(job.can_undo, |row| {
                         row.child(Button::new(("undo", id), "Undo").on_click(cx.listener(
                             move |this, _, _, cx| this.operate(Operation::Undo { job: id }, cx),
@@ -903,6 +1109,12 @@ impl Browser {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = self.conflicts.as_ref() {
+            if event.keystroke.key == "escape" {
+                panel.update(cx, |panel, cx| panel.submit(false, cx));
+            }
+            return;
+        }
         if self.connections.is_some() {
             if event.keystroke.key == "escape" {
                 self.connections = None;
@@ -995,9 +1207,9 @@ impl Render for Browser {
             })
             .size_full()
             .min_h_0()
-            .child(self.pane_view(0, cx));
+            .child(self.pane_view(0, window, cx));
         if split {
-            content = content.child(self.pane_view(1, cx));
+            content = content.child(self.pane_view(1, window, cx));
         }
         let toolbar = div()
             .flex()
@@ -1041,7 +1253,17 @@ impl Render for Browser {
             )
             .child(div().flex().gap_1().px_2().children(tabs))
             .child(toolbar)
+            .when(self.panel == Some(Panel::View), |view| {
+                view.child(self.view_panel(cx))
+            })
+            .when(self.panel == Some(Panel::Tools), |view| {
+                view.child(self.tools_panel(cx))
+            })
+            .when_some(self.properties.as_ref(), |view, properties| {
+                view.child(Self::properties_panel(properties, cx))
+            })
             .when_some(self.connections.clone(), gpui::ParentElement::child)
+            .when_some(self.conflicts.clone(), gpui::ParentElement::child)
             .child(content)
             .when_some(self.preview.clone(), |view, panel| {
                 view.child(Self::preview_view(panel, cx))

@@ -2,10 +2,10 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
-use arke_platform::types::{FileOp, OpOutcome, OpProgress, Undo};
+use arke_platform::types::{FileOp, OpOutcome, OpProgress, SettledOp, Undo};
 use arke_protocol::{Failure, Job, JobState, Operation};
 use parking_lot::Mutex;
 
@@ -13,16 +13,25 @@ use crate::root::Root;
 
 struct Record {
     progress: Arc<OpProgress>,
+    operation: Option<Operation>,
+    planned: Option<SettledOp>,
+    undone: AtomicBool,
     state: Mutex<(JobState, Option<String>, Option<Undo>)>,
 }
 
 type Records = Arc<Mutex<BTreeMap<u64, Arc<Record>>>>;
 
+enum Work {
+    Plain(Operation),
+    Planned(SettledOp),
+}
+
 /// A bounded native operation queue, independent of any client window.
 pub(crate) struct Jobs {
     records: Records,
-    sender: mpsc::SyncSender<(u64, Operation)>,
+    sender: mpsc::SyncSender<(u64, Work)>,
     next: AtomicU64,
+    queue: Arc<arke_platform::queue::Queue>,
 }
 
 impl Jobs {
@@ -34,10 +43,12 @@ impl Jobs {
         let records: Records = Arc::default();
         let (sender, receiver) = mpsc::sync_channel(32);
         let worker_records = Arc::clone(&records);
+        let queue = Arc::new(arke_platform::queue::Queue::default());
+        let worker_queue = Arc::clone(&queue);
         std::thread::Builder::new()
             .name("web-file-operations".into())
             .spawn(move || {
-                while let Ok((id, operation)) = receiver.recv() {
+                while let Ok((id, work)) = receiver.recv() {
                     let Some(record) = worker_records.lock().get(&id).cloned() else {
                         continue;
                     };
@@ -45,12 +56,28 @@ impl Jobs {
                         record.state.lock().0 = JobState::Cancelled;
                         continue;
                     }
+                    let Some(_turn) =
+                        worker_queue.enter(vec!["export".into()], true, &record.progress)
+                    else {
+                        record.state.lock().0 = JobState::Cancelled;
+                        continue;
+                    };
                     record.state.lock().0 = JobState::Running;
-                    let result = if crate::remote_ops::needed(&operation) {
-                        crate::remote_ops::execute(&root, &connections, operation, &record.progress)
-                            .map(|outcome| (outcome, None))
-                    } else {
-                        execute(&root, &worker_records, &record, operation)
+                    let result = match work {
+                        Work::Plain(operation) => {
+                            if crate::remote_ops::needed(&operation) {
+                                crate::remote_ops::execute(
+                                    &root,
+                                    &connections,
+                                    operation,
+                                    &record.progress,
+                                )
+                                .map(|outcome| (outcome, None))
+                            } else {
+                                execute(&root, &worker_records, &record, operation)
+                            }
+                        }
+                        Work::Planned(operation) => execute_planned(&root, &record, operation),
                     };
                     let mut state = record.state.lock();
                     match result {
@@ -73,11 +100,54 @@ impl Jobs {
             records,
             sender,
             next: AtomicU64::new(1),
+            queue,
         })
+    }
+
+    pub(crate) fn pause(&self, paused: bool) {
+        self.queue.set_paused(paused);
     }
 
     /// Queue without waiting for disk I/O.
     pub(crate) fn submit(&self, operation: Operation) -> Result<u64, Failure> {
+        if let Operation::Redo { job } = operation {
+            let original = self
+                .records
+                .lock()
+                .get(&job)
+                .cloned()
+                .ok_or_else(|| Failure::new("missing", "Job not found"))?;
+            if !original.undone.swap(false, Ordering::Relaxed) {
+                return Err(Failure::new(
+                    "invalid",
+                    "Undo the operation before redoing it",
+                ));
+            }
+            let result = if let Some(planned) = original.planned.clone() {
+                self.enqueue(Work::Planned(planned), original.operation.clone())
+            } else if let Some(operation) = original.operation.clone() {
+                self.submit(operation)
+            } else {
+                Err(Failure::new("invalid", "This job cannot be repeated"))
+            };
+            if result.is_err() {
+                original.undone.store(true, Ordering::Relaxed);
+            }
+            return result;
+        }
+        let original = (!matches!(operation, Operation::Undo { .. })).then(|| operation.clone());
+        self.enqueue(Work::Plain(operation), original)
+    }
+
+    pub(crate) fn submit_planned(
+        &self,
+        operation: SettledOp,
+        original: Operation,
+    ) -> Result<u64, Failure> {
+        self.enqueue(Work::Planned(operation), Some(original))
+    }
+
+    fn enqueue(&self, work: Work, original: Option<Operation>) -> Result<u64, Failure> {
         let mut records = self.records.lock();
         if records.len() >= 256 {
             return Err(Failure::new(
@@ -90,10 +160,16 @@ impl Jobs {
             id,
             Arc::new(Record {
                 progress: Arc::default(),
+                operation: original,
+                planned: match &work {
+                    Work::Planned(op) => Some(op.clone()),
+                    Work::Plain(_) => None,
+                },
+                undone: AtomicBool::new(false),
                 state: Mutex::new((JobState::Queued, None, None)),
             }),
         );
-        if self.sender.try_send((id, operation)).is_err() {
+        if self.sender.try_send((id, work)).is_err() {
             records.remove(&id);
             drop(records);
             return Err(Failure::new("busy", "Operation queue is full"));
@@ -114,6 +190,7 @@ impl Jobs {
                     state: state.0,
                     error: state.1.clone(),
                     can_undo: state.2.is_some(),
+                    can_redo: record.undone.load(Ordering::Relaxed),
                     done: record.progress.work_done.load(Ordering::Relaxed),
                     total: record.progress.work_total.load(Ordering::Relaxed),
                     bytes: record.progress.bytes.load(Ordering::Relaxed),
@@ -133,6 +210,57 @@ impl Jobs {
         record.progress.cancel.store(true, Ordering::Relaxed);
         Ok(())
     }
+}
+
+fn execute_planned(
+    root: &Root,
+    current: &Record,
+    operation: SettledOp,
+) -> Result<(OpOutcome, Option<Undo>), String> {
+    for item in &operation.items {
+        root.check_tree(&item.source).map_err(|e| e.to_string())?;
+        root.check(&item.folder).map_err(|e| e.to_string())?;
+    }
+    for seen in &operation.replaced {
+        root.check(&seen.path).map_err(|e| e.to_string())?;
+    }
+    for folder in &operation.emptied {
+        root.check(folder).map_err(|e| e.to_string())?;
+    }
+    let (result, undo) = run_planned(&operation, &current.progress);
+    match result {
+        Ok(outcome) => Ok((outcome, undo)),
+        Err(error) => {
+            current.state.lock().2 = undo;
+            Err(error.to_string())
+        }
+    }
+}
+#[cfg(target_os = "linux")]
+fn run_planned(
+    operation: &SettledOp,
+    progress: &Arc<OpProgress>,
+) -> (
+    Result<OpOutcome, arke_platform::error::PlatformError>,
+    Option<Undo>,
+) {
+    arke_platform::linux::file_ops::run_settled(
+        operation,
+        progress,
+        &arke_platform::linux::file_ops::Words {
+            into_itself: "Cannot put a folder inside itself".into(),
+        },
+    )
+}
+#[cfg(windows)]
+fn run_planned(
+    operation: &SettledOp,
+    progress: &Arc<OpProgress>,
+) -> (
+    Result<OpOutcome, arke_platform::error::PlatformError>,
+    Option<Undo>,
+) {
+    arke_platform::windows::fileops::perform_settled(operation, None, progress)
 }
 
 fn execute(
@@ -170,12 +298,18 @@ fn execute(
             return Err(error.to_string());
         }
         match undo_native(&undo, progress) {
-            Ok(outcome) => return Ok((outcome, None)),
+            Ok(outcome) => {
+                record.undone.store(true, Ordering::Relaxed);
+                return Ok((outcome, None));
+            }
             Err(error) => {
                 record.state.lock().2 = Some(undo);
                 return Err(error.to_string());
             }
         }
+    }
+    if let Some(result) = crate::archive_ops::execute(root, &operation, progress) {
+        return result;
     }
     let op = prepare(root, operation).map_err(|error| error.to_string())?;
     let (result, undo) = run_native(&op, progress);
@@ -199,7 +333,7 @@ fn name(value: &str) -> io::Result<&str> {
     Ok(value)
 }
 
-fn sources(root: &Root, paths: Vec<String>) -> io::Result<Vec<PathBuf>> {
+pub(super) fn sources(root: &Root, paths: Vec<String>) -> io::Result<Vec<PathBuf>> {
     if paths.is_empty() || paths.len() > 1000 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -226,9 +360,54 @@ fn sources(root: &Root, paths: Vec<String>) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+fn prepare_batch(root: &Root, items: Vec<(String, String)>) -> io::Result<FileOp> {
+    if items.is_empty() || items.len() > 1000 {
+        return Err(io::Error::other("Select 1 to 1000 items"));
+    }
+    let mut prepared = Vec::new();
+    let mut targets = std::collections::HashSet::new();
+    for (path, new_name) in items {
+        name(&new_name)?;
+        let source = root.resolve(&path, true)?;
+        root.check_tree(&source)?;
+        let target = source.with_file_name(&new_name);
+        root.check(&target)?;
+        absent(&target)?;
+        if !targets.insert(target) {
+            return Err(io::Error::other("Duplicate destination"));
+        }
+        prepared.push((source, new_name));
+    }
+    Ok(FileOp::RenameMany { items: prepared })
+}
+
 fn prepare(root: &Root, operation: Operation) -> io::Result<FileOp> {
     let moving = matches!(operation, Operation::Move { .. });
     match operation {
+        Operation::NewFile { path } => {
+            let target = root.resolve(&path, true)?;
+            absent(&target)?;
+            Ok(FileOp::NewFile {
+                parent: target
+                    .parent()
+                    .ok_or_else(|| io::Error::other("Missing parent"))?
+                    .into(),
+                name: target
+                    .file_name()
+                    .ok_or_else(|| io::Error::other("Missing name"))?
+                    .to_string_lossy()
+                    .into_owned(),
+            })
+        }
+        Operation::RenameMany { items } => prepare_batch(root, items),
+        Operation::Delete { paths } => Ok(FileOp::Delete {
+            paths: sources(root, paths)?,
+            recycle: false,
+        }),
+        Operation::Compress { .. }
+        | Operation::Extract { .. }
+        | Operation::Verify { .. }
+        | Operation::Redo { .. } => Err(io::Error::other("Expected a native file operation")),
         Operation::Mkdir { path } => {
             let target = root.resolve(&path, true)?;
             absent(&target)?;
@@ -287,7 +466,7 @@ fn prepare(root: &Root, operation: Operation) -> io::Result<FileOp> {
     }
 }
 
-fn absent(path: &Path) -> io::Result<()> {
+pub(super) fn absent(path: &Path) -> io::Result<()> {
     if path.try_exists()? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -350,4 +529,13 @@ fn undo_native(
     progress: &Arc<OpProgress>,
 ) -> Result<OpOutcome, arke_platform::error::PlatformError> {
     arke_platform::windows::fileops::undo_tracked(undo, None, progress)
+}
+
+impl Drop for Jobs {
+    fn drop(&mut self) {
+        for record in self.records.lock().values() {
+            record.progress.cancel.store(true, Ordering::Relaxed);
+        }
+        self.queue.set_paused(false);
+    }
 }

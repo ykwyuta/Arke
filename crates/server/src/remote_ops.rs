@@ -20,12 +20,21 @@ fn message(error: impl std::fmt::Display) -> String {
 
 pub(crate) fn needed(operation: &Operation) -> bool {
     match operation {
-        Operation::Mkdir { path } | Operation::Rename { path, .. } => path.starts_with(PREFIX),
+        Operation::NewFile { path }
+        | Operation::Mkdir { path }
+        | Operation::Rename { path, .. } => path.starts_with(PREFIX),
         Operation::Copy { paths, destination } | Operation::Move { paths, destination } => {
             destination.starts_with(PREFIX) || paths.iter().any(|p| p.starts_with(PREFIX))
         }
-        Operation::Recycle { paths } => paths.iter().any(|p| p.starts_with(PREFIX)),
-        Operation::Undo { .. } => false,
+        Operation::RenameMany { items } => items.iter().any(|(path, _)| path.starts_with(PREFIX)),
+        Operation::Delete { paths } | Operation::Recycle { paths } => {
+            paths.iter().any(|p| p.starts_with(PREFIX))
+        }
+        Operation::Undo { .. }
+        | Operation::Redo { .. }
+        | Operation::Compress { .. }
+        | Operation::Extract { .. }
+        | Operation::Verify { .. } => false,
     }
 }
 
@@ -266,6 +275,24 @@ impl Engine<'_> {
     }
     fn execute(&self, operation: Operation) -> Result<()> {
         match operation {
+            Operation::NewFile { path } => {
+                let Location::Remote(url) = self.location(&path, true)? else {
+                    return Err("Expected remote file".into());
+                };
+                self.hub
+                    .upload_new_file(&url, &mut std::io::empty(), 0, &Progress(self.progress))
+                    .map_err(message)
+            }
+            Operation::RenameMany { items } => {
+                for (path, name) in items {
+                    self.execute(Operation::Rename { path, name })?;
+                }
+                Ok(())
+            }
+            Operation::Compress { .. }
+            | Operation::Extract { .. }
+            | Operation::Verify { .. }
+            | Operation::Redo { .. } => Err("This tool requires local export paths".into()),
             Operation::Mkdir { path } => self.mkdir(&self.location(&path, true)?),
             Operation::Rename { path, name } => {
                 let Location::Remote(source) = self.location(&path, true)? else {
@@ -281,7 +308,7 @@ impl Engine<'_> {
             }
             Operation::Copy { paths, destination } => self.transfer(paths, &destination, false),
             Operation::Move { paths, destination } => self.transfer(paths, &destination, true),
-            Operation::Recycle { paths } => {
+            Operation::Delete { paths } | Operation::Recycle { paths } => {
                 if paths.is_empty()
                     || paths.len() > 1000
                     || paths.iter().any(|p| !p.starts_with(PREFIX))

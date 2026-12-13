@@ -9,10 +9,16 @@ use serde::{Deserialize, Serialize};
 /// Protocol version. Incompatible clients fail before an operation can execute.
 pub const VERSION: u32 = 1;
 
+mod conflicts;
+pub use conflicts::*;
 mod connections;
 mod preview;
+mod tools;
+mod workspace;
 pub use connections::*;
 pub use preview::*;
+pub use tools::*;
+pub use workspace::*;
 
 /// A request with a caller-owned correlation id.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -29,8 +35,60 @@ pub struct Request {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Command {
+    /// Compute a checksum with the shared native pipeline.
+    Checksum {
+        /// File location.
+        path: String,
+    },
+    /// Pause or resume jobs which have not started yet.
+    PauseQueue {
+        /// Queue pause state.
+        paused: bool,
+    },
+    /// Inspect native metadata and recursive folder totals.
+    Properties {
+        /// Location.
+        path: String,
+    },
+    /// Start a native directory watch.
+    Watch {
+        /// Location.
+        path: String,
+    },
+    /// Read watch versions without relisting.
+    WatchStatus {
+        /// At most 128 active watch handles.
+        watches: Vec<u64>,
+    },
+    /// Release a directory watch.
+    Unwatch {
+        /// Handle.
+        watch: u64,
+    },
     /// Negotiate supported operations for this host.
     Capabilities,
+    /// Read or update saved preferences.
+    Preferences(Option<Preferences>),
+    /// Native directory listing with configurable ordering.
+    Browse {
+        /// Location.
+        path: String,
+        /// Arke filter query.
+        query: String,
+        /// Ordering and visibility.
+        options: ViewOptions,
+    },
+    /// Read native index status.
+    IndexStatus,
+    /// Rebuild the exported-root index.
+    RebuildIndex,
+    /// Search the exported-root index.
+    IndexedSearch {
+        /// Native index query.
+        query: String,
+        /// Include hidden items.
+        hidden: bool,
+    },
     /// Read and optionally filter a directory with the native engine.
     List {
         /// Export-relative path.
@@ -64,6 +122,11 @@ pub enum Command {
         /// Search handle.
         search: u64,
     },
+    /// Decode a bounded photo thumbnail.
+    Thumbnail {
+        /// File location.
+        path: String,
+    },
     /// Read a bounded text preview through the existing format decoders.
     Preview {
         /// Export-relative file path.
@@ -76,8 +139,36 @@ pub enum Command {
         /// Zero-based visible sheet index.
         index: usize,
     },
+    /// Render a PDF page with the native host renderer.
+    PreviewPage {
+        /// File location.
+        path: String,
+        /// Zero-based page.
+        page: u32,
+    },
     /// Manage a saved SFTP or WebDAV connection.
     Remote(RemoteCommand),
+    /// Scan copy/move name conflicts with the native planner.
+    PlanCopy {
+        /// Source locations.
+        paths: Vec<String>,
+        /// Destination folder.
+        destination: String,
+        /// Move instead of copying.
+        moving: bool,
+    },
+    /// Submit decisions for a server-held native plan.
+    ApplyCopy {
+        /// Plan handle.
+        plan: u64,
+        /// One choice per conflict.
+        choices: Vec<ConflictChoice>,
+    },
+    /// Dismiss a conflict dialog without mutating files.
+    DiscardCopy {
+        /// Plan handle.
+        plan: u64,
+    },
     /// Queue an OS operation. Conflicts are never silently overwritten.
     Operate(Operation),
     /// Read the current job state and progress.
@@ -93,6 +184,49 @@ pub enum Command {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Operation {
+    /// Create an empty file.
+    NewFile {
+        /// Destination.
+        path: String,
+    },
+    /// Rename a selection as one native operation.
+    RenameMany {
+        /// Existing path and new leaf name.
+        items: Vec<(String, String)>,
+    },
+    /// Permanently delete selected items after client confirmation.
+    Delete {
+        /// Existing paths.
+        paths: Vec<String>,
+    },
+    /// Compress local files and folders with the native ZIP engine.
+    Compress {
+        /// Sources.
+        paths: Vec<String>,
+        /// New archive location.
+        destination: String,
+    },
+    /// Extract to a new folder with the native archive engine.
+    Extract {
+        /// Archive location.
+        path: String,
+        /// New extraction folder.
+        destination: String,
+        /// Optional archive password.
+        password: Option<Secret>,
+    },
+    /// Compare a source and copy byte for byte.
+    Verify {
+        /// Original file or tree.
+        source: String,
+        /// Copied file or tree.
+        copy: String,
+    },
+    /// Repeat a successfully undone job.
+    Redo {
+        /// Original job.
+        job: u64,
+    },
     /// Create a folder.
     Mkdir {
         /// Destination path.
@@ -146,8 +280,24 @@ pub struct Response {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
+    /// Native file metadata.
+    Properties(Properties),
+    /// Directory change versions.
+    Watches(Vec<WatchStatus>),
     /// Supported services.
     Capabilities(Capabilities),
+    /// Persisted browser settings.
+    Preferences(Preferences),
+    /// Native index status.
+    IndexStatus(IndexStatus),
+    /// A parsed Markdown tree.
+    Markdown(arke_types::markdown::Doc),
+    /// A PDF page.
+    Pdf(PdfPreview),
+    /// Archive member directory.
+    Archive(ArchivePreview),
+    /// A browser media stream.
+    Media(MediaPreview),
     /// Directory snapshot.
     Listing(Listing),
     /// Metadata.
@@ -168,6 +318,8 @@ pub enum Reply {
     Connected(Connection),
     /// The observed SFTP host key must be explicitly confirmed before authentication.
     HostKey(HostKeyChallenge),
+    /// Pending copy/move choices.
+    CopyPlan(CopyPlan),
     /// Job handle.
     JobStarted(u64),
     /// Job snapshots.
@@ -239,6 +391,9 @@ pub struct TextPreview {
     pub text: String,
     /// Original size exceeds the preview limit.
     pub truncated: bool,
+    /// Native syntax spans, as byte ranges and shared token kinds.
+    #[serde(default)]
+    pub marks: Vec<(std::ops::Range<usize>, arke_types::HighlightToken)>,
 }
 
 /// Latest operation status.
@@ -258,6 +413,8 @@ pub struct Job {
     pub error: Option<String>,
     /// The native engine returned undo metadata.
     pub can_undo: bool,
+    /// This job was undone and may be repeated.
+    pub can_redo: bool,
 }
 
 /// Job lifecycle, separate from UI labels.

@@ -141,6 +141,11 @@ impl Fs for Root {
         RealFs.watch(path, callback)
     }
 
+    fn watch_tree(&self, path: &Path, callback: WatchCallback) -> io::Result<Box<dyn Send>> {
+        self.check(path)?;
+        RealFs.watch_tree(path, callback)
+    }
+
     fn read(&self, path: &Path, max_len: u64) -> io::Result<Vec<u8>> {
         self.check_file(path)?;
         RealFs.read(path, max_len)
@@ -149,6 +154,11 @@ impl Fs for Root {
     fn read_head(&self, path: &Path, len: u64) -> io::Result<Vec<u8>> {
         self.check_file(path)?;
         RealFs.read_head(path, len)
+    }
+
+    fn open_sequential(&self, path: &Path) -> io::Result<Box<dyn ReadSeek>> {
+        self.check_file(path)?;
+        RealFs.open_sequential(path)
     }
 
     fn open(&self, path: &Path) -> io::Result<Box<dyn ReadSeek>> {

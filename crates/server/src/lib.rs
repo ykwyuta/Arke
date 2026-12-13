@@ -1,12 +1,18 @@
 //! Native service boundary for browser and other remote clients.
+mod archive_ops;
 mod connections;
 mod jobs;
+mod media;
+mod plans;
 mod preview;
 mod remote_ops;
 mod remote_transfer;
+mod rich_preview;
 mod root;
 mod service;
 mod transfer;
+mod watches;
+mod workspace;
 
 use arke_protocol::{Request, Response};
 use axum::{
@@ -26,6 +32,7 @@ pub fn router(service: Arc<Service>, assets: &std::path::Path) -> Router {
     Router::new()
         .route("/api/rpc", post(rpc))
         .route("/api/file", get(transfer::download))
+        .route("/api/media", get(media::stream))
         .route("/api/upload", post(transfer::upload))
         .fallback_service(ServeDir::new(assets))
         .layer(DefaultBodyLimit::max(1024 * 1024))

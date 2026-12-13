@@ -1,0 +1,227 @@
+//! Icon/photo grids and navigable Miller columns share the existing selection and navigation.
+use super::*;
+use std::sync::Arc;
+
+impl Browser {
+    fn thumbnail(&mut self, item: &Entry, cx: &mut Context<Self>) -> Option<Arc<gpui::Image>> {
+        if !matches!(item.category, arke_types::FileKind::Image) {
+            return None;
+        }
+        if let Some(image) = self.thumbnails.get(&item.path) {
+            return image.clone();
+        }
+        if self.thumbnails.len() >= 512 {
+            self.thumbnails.clear();
+        }
+        let path = item.path.clone();
+        self.thumbnails.insert(path.clone(), None);
+        let remote = Rc::clone(&self.remote);
+        cx.spawn(async move |this, cx| {
+            let reply = remote
+                .execute(Command::Thumbnail { path: path.clone() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(Reply::Image(image)) = reply {
+                    use base64::Engine as _;
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(image.png) {
+                        this.thumbnails.insert(
+                            path,
+                            Some(Arc::new(gpui::Image::from_bytes(
+                                gpui::ImageFormat::Png,
+                                bytes,
+                            ))),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        None
+    }
+    fn tile(
+        &mut self,
+        tab: usize,
+        index: usize,
+        position: usize,
+        entry: &Entry,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let item = entry.clone();
+        let image = self.thumbnail(entry, cx);
+        let selected = self.tabs[tab].panes[index].selected.contains(&entry.name);
+        div()
+            .id(("tile", position))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p_2()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .cursor_pointer()
+            .when(selected, |view| view.bg(theme::selection()))
+            .child(if let Some(image) = image {
+                gpui::img(image)
+                    .w(px(120.))
+                    .h(px(108.))
+                    .object_fit(gpui::ObjectFit::Contain)
+                    .into_any_element()
+            } else {
+                svg()
+                    .path(if entry.directory {
+                        Icon::FolderFront.path()
+                    } else {
+                        Icon::PageLine.path()
+                    })
+                    .size_10()
+                    .text_color(theme::text_muted())
+                    .into_any_element()
+            })
+            .child(
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(entry.name.to_string()),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                window.focus(&this.focus, cx);
+                this.active = index;
+                if event.click_count() == 2 {
+                    this.open(item.clone(), cx);
+                    return;
+                }
+                let pane = &mut this.tabs[tab].panes[index];
+                if event.modifiers().shift {
+                    pane.selected.extend_to(
+                        &pane.listing.entries,
+                        position,
+                        event.modifiers().control,
+                    );
+                } else if event.modifiers().control || event.modifiers().platform {
+                    pane.selected.toggle(&pane.listing.entries, position);
+                } else {
+                    pane.selected.select_only(&pane.listing.entries, position);
+                }
+                cx.notify();
+            }))
+    }
+    pub(super) fn grid_view(
+        &self,
+        index: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let width = if self.tabs[self.tab].split {
+            window.bounds().size.width / 2.
+        } else {
+            window.bounds().size.width
+        };
+        let columns = if width < px(500.) {
+            2
+        } else if width < px(850.) {
+            3
+        } else {
+            6
+        };
+        let listing = Rc::clone(&self.tabs[self.tab].panes[index].listing);
+        let rows = listing.entries.len().div_ceil(columns);
+        let tab = self.tab;
+        div().id(("grid-view", index)).flex_1().min_h_0().child(
+            uniform_list(
+                ("grid-rows", index),
+                rows,
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .map(|row| {
+                            div().flex().h(px(156.)).children(
+                                (row * columns..((row + 1) * columns).min(listing.entries.len()))
+                                    .map(|position| {
+                                        this.tile(
+                                            tab,
+                                            index,
+                                            position,
+                                            &listing.entries[position],
+                                            cx,
+                                        )
+                                    }),
+                            )
+                        })
+                        .collect()
+                }),
+            )
+            .h_full(),
+        )
+    }
+    pub(super) fn columns_view(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let current = &self.tabs[self.tab].panes[index].listing;
+        let mut locations = vec![current.path.clone()];
+        while locations
+            .last()
+            .is_some_and(|path| path != "/" && !path.starts_with("remote://"))
+        {
+            let next = parent(locations.last().map_or("/", String::as_str));
+            locations.push(next);
+        }
+        locations.reverse();
+        div()
+            .id(("columns", index))
+            .flex_1()
+            .min_h_0()
+            .overflow_x_scroll()
+            .child(
+                div().flex().h_full().children(
+                    locations
+                        .into_iter()
+                        .filter_map(|path| self.listings.get(&path))
+                        .map(|listing| {
+                            div()
+                                .id(format!("column-{}", listing.path))
+                                .w(px(260.))
+                                .flex_shrink_0()
+                                .h_full()
+                                .overflow_y_scroll()
+                                .border_r_1()
+                                .border_color(theme::line())
+                                .children(listing.entries.iter().enumerate().map(|(row, entry)| {
+                                    let item = entry.clone();
+                                    div()
+                                        .id(("column-item", row))
+                                        .flex()
+                                        .gap_2()
+                                        .h_9()
+                                        .px_2()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .hover(|view| view.bg(theme::wash()))
+                                        .child(if entry.directory { "▸" } else { "·" })
+                                        .child(entry.name.to_string())
+                                        .on_click(cx.listener(
+                                            move |this, event: &ClickEvent, _, cx| {
+                                                this.active = index;
+                                                if item.directory || event.click_count() == 2 {
+                                                    this.open(item.clone(), cx);
+                                                } else {
+                                                    let pane =
+                                                        &mut this.tabs[this.tab].panes[index];
+                                                    pane.selected.clear();
+                                                    pane.selected.select_only(
+                                                        std::slice::from_ref(&item),
+                                                        0,
+                                                    );
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                }))
+                        }),
+                ),
+            )
+    }
+}

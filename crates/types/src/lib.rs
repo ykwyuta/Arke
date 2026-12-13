@@ -55,3 +55,9 @@ pub mod selection;
 
 /// Shared Office preview models.
 pub mod office;
+
+/// Shared native batch naming rules.
+pub mod names;
+
+/// Shared Markdown preview tree.
+pub mod markdown;

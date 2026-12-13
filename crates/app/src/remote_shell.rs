@@ -67,15 +67,7 @@ impl Sink<'_> {
 }
 
 /// Name free in `taken` (lowercase names), Explorer style: `a (2).txt`, `folder (2)`.
-pub(crate) fn free_name(name: &str, is_dir: bool, taken: &HashSet<String>) -> String {
-    let exists = |n: &str| taken.contains(n);
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !is_dir && !stem.is_empty() => {
-            arke_core::path::unique_file_name(stem, ext, exists)
-        }
-        _ => arke_core::path::unique_name(name, exists),
-    }
-}
+pub(crate) use arke_platform::conflicts::free_name;
 
 /// Local size of a file or folder tree (links are not followed into).
 fn local_size(path: &Path) -> u64 {

@@ -12,8 +12,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 enum Data {
-    Text(String),
+    Text {
+        text: String,
+        marks: Vec<(std::ops::Range<usize>, arke_types::HighlightToken)>,
+    },
+    Markdown(arke_types::markdown::Doc),
     Office(OfficePreview),
+    Archive(arke_protocol::ArchivePreview),
+    Media(crate::media::Player),
     Image {
         image: Arc<gpui::Image>,
         description: String,
@@ -27,8 +33,10 @@ pub(crate) struct PreviewPane {
     data: Data,
     zoom: f32,
     slide: usize,
+    pdf: Option<(u32, u32)>,
     message: String,
     loading: bool,
+    pictures: Option<std::collections::BTreeMap<String, Arc<gpui::Image>>>,
 }
 
 impl PreviewPane {
@@ -37,16 +45,26 @@ impl PreviewPane {
         path: String,
         reply: Reply,
     ) -> Result<Self, String> {
+        let (reply, pdf) = match reply {
+            Reply::Pdf(pdf) => (Reply::Image(pdf.image), Some((pdf.page, pdf.pages))),
+            reply => (reply, None),
+        };
         let data = match reply {
-            Reply::Preview(text) => Data::Text(format!(
-                "{}{}",
-                text.text,
-                if text.truncated {
-                    "\n\n… Preview truncated"
-                } else {
-                    ""
-                }
-            )),
+            Reply::Archive(archive) => Data::Archive(archive),
+            Reply::Media(media) => Data::Media(crate::media::Player::new(&path, media.video)?),
+            Reply::Markdown(doc) => Data::Markdown(doc),
+            Reply::Preview(text) => Data::Text {
+                text: format!(
+                    "{}{}",
+                    text.text,
+                    if text.truncated {
+                        "\n\n… Preview truncated"
+                    } else {
+                        ""
+                    }
+                ),
+                marks: text.marks,
+            },
             Reply::Office(office) => Data::Office(office),
             Reply::Image(photo) => {
                 let bytes = base64::engine::general_purpose::STANDARD
@@ -66,8 +84,10 @@ impl PreviewPane {
             data,
             zoom: 1.,
             slide: 0,
+            pdf,
             message: String::new(),
             loading: false,
+            pictures: None,
         })
     }
 
@@ -97,9 +117,102 @@ impl PreviewPane {
         .detach();
     }
 
+    fn page(&mut self, page: u32, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        cx.notify();
+        let remote = Rc::clone(&self.remote);
+        let path = self.path.clone();
+        cx.spawn(async move |this, cx| {
+            let result = remote
+                .execute(Command::PreviewPage {
+                    path: path.clone(),
+                    page,
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.loading = false;
+                match result {
+                    Ok(reply) => match Self::new(remote, path, reply) {
+                        Ok(preview) => {
+                            this.data = preview.data;
+                            this.pdf = preview.pdf;
+                            this.message.clear();
+                        }
+                        Err(error) => this.message = error,
+                    },
+                    Err(error) => this.message = error.message,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_pictures(&mut self, cx: &mut Context<Self>) {
+        if self.pictures.is_some() {
+            return;
+        }
+        self.pictures = Some(std::collections::BTreeMap::default());
+        let Data::Markdown(doc) = &self.data else {
+            return;
+        };
+        let sources = doc.local_images();
+        let folder = self
+            .path
+            .rsplit_once('/')
+            .map_or("", |(folder, _)| folder)
+            .to_owned();
+        let remote = Rc::clone(&self.remote);
+        cx.spawn(async move |this, cx| {
+            for src in sources.into_iter().take(32) {
+                let Some(relative) = arke_types::markdown::local_image_path(&src) else {
+                    continue;
+                };
+                let path = format!("{folder}/{}", relative.to_string_lossy().replace('\\', "/"));
+                if let Ok(Reply::Image(image)) = remote.execute(Command::Thumbnail { path }).await
+                    && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(image.png)
+                {
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(pictures) = &mut this.pictures {
+                            pictures.insert(
+                                src,
+                                Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)),
+                            );
+                        }
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
     fn content(&self) -> gpui::AnyElement {
         match &self.data {
-            Data::Text(text) => div().child(text.clone()).into_any_element(),
+            Data::Media(player) => player.element().into_any_element(),
+            Data::Archive(archive) => archive_contents(archive),
+            Data::Text { text, marks } => div()
+                .font_family(theme::mono_font())
+                .child(
+                    StyledText::new(SharedString::from(text.clone())).with_highlights(
+                        marks.iter().map(|(range, token)| {
+                            (
+                                range.clone(),
+                                HighlightStyle {
+                                    color: Some(theme::code_color(*token).into()),
+                                    ..Default::default()
+                                },
+                            )
+                        }),
+                    ),
+                )
+                .into_any_element(),
+            Data::Markdown(doc) => {
+                crate::markdown::document(doc, &self.pictures.clone().unwrap_or_default())
+            }
             Data::Image {
                 image,
                 description,
@@ -166,6 +279,29 @@ impl PreviewPane {
     }
 }
 
+fn archive_contents(archive: &arke_protocol::ArchivePreview) -> gpui::AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(format!(
+            "{} files · {} folders · {} bytes",
+            archive.files, archive.directories, archive.size
+        ))
+        .children(archive.items.iter().map(|item| {
+            div()
+                .flex()
+                .gap_2()
+                .child(if item.directory { "▸" } else { "·" })
+                .child(div().flex_1().child(item.path.clone()))
+                .child(item.size.to_string())
+        }))
+        .when(!archive.complete, |view| {
+            view.child("… Archive preview limit reached")
+        })
+        .into_any_element()
+}
+
 fn workbook(book: &arke_types::office::Workbook) -> gpui::AnyElement {
     let columns = book.sheet.columns();
     let header = div()
@@ -209,6 +345,7 @@ fn workbook(book: &arke_types::office::Workbook) -> gpui::AnyElement {
 
 impl Render for PreviewPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.load_pictures(cx);
         let mut controls = vec![
             Button::new("zoom-out", "−").on_click(cx.listener(|this, _, _, cx| {
                 this.zoom = (this.zoom / 1.2).max(0.5);
@@ -219,6 +356,20 @@ impl Render for PreviewPane {
                 cx.notify();
             })),
         ];
+        if let Some((page, pages)) = self.pdf {
+            controls.push(
+                Button::new("pdf-back", "Previous page")
+                    .disabled(self.loading || page == 0)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.page(page.saturating_sub(1), cx)),
+                    ),
+            );
+            controls.push(
+                Button::new("pdf-next", format!("Next page · {} / {pages}", page + 1))
+                    .disabled(self.loading || page + 1 >= pages)
+                    .on_click(cx.listener(move |this, _, _, cx| this.page(page + 1, cx))),
+            );
+        }
         if let Data::Office(OfficePreview::Workbook(book)) = &self.data {
             for (index, name) in book.names.iter().enumerate() {
                 controls.push(

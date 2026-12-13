@@ -6,7 +6,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(target_family = "wasm")]
 mod browser;
 #[cfg(target_family = "wasm")]
+mod conflicts;
+#[cfg(target_family = "wasm")]
 mod connections;
+#[cfg(target_family = "wasm")]
+mod markdown;
+#[cfg(target_family = "wasm")]
+mod media;
 #[cfg(target_family = "wasm")]
 mod preview;
 #[cfg(target_family = "wasm")]

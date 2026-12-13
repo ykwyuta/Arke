@@ -91,13 +91,13 @@ A compiled dependency alone does not make its features available remotely.
 | Area | Current implementation | Required for native parity |
 | --- | --- | --- |
 | UI | Original GPUI backend, theme, icons, buttons, text inputs; tabs and split panes | Share the native workspace/explorer views and complete command/key bindings |
-| Directory | Native listing, sorting, query parser and filtering | Incremental watcher events, full sorting/grouping, columns/photos views |
-| Search | Native recursive/name/content search and cancellable snapshots | Index service integration, ranking/history, live index status |
-| Operations | Native copy/move/rename/mkdir/recycle/undo, queued jobs, cancellation | Conflict dialogs, batch rename, redo, queue pause, verify, shelf |
+| Directory | Native filters and eight sort columns, folder totals, image dimensions, directory watches, virtualized details/icon/photo grids and Miller columns | Entry deltas, complete grouping/column settings and native photo wall layout |
+| Search | Native recursive/name/content search, export-scoped background index, indexed search and live index status | Ranking/history and host journal integration |
+| Operations | Native copy/move/rename/mkdir/new file/recycle/delete, batch rename, local conflict dialogs, undo/redo, queue pause/cancel, ZIP creation/extraction, verification and persistent shelf | Remote conflict handling, complete per-drive scheduling and remaining native operation controls |
 | Transfers | Streamed local/remote uploads and downloads; HTTP ranges for local files | Directory downloads, drag/drop, upload progress |
-| Preview | Native text, DOCX, XLSX, PPTX (and OOXML variants), images and embedded-JPEG RAW; sheet selection, slide navigation and zoom | PDF/archive/audio/video controls and remaining native preview commands |
+| Preview | Native highlighted text, Markdown, DOCX/XLSX/PPTX variants, images/embedded-JPEG RAW, paged PDF, archive listing and browser audio/video controls | Remaining native preview commands/formats, selection/find and remote media seeking |
 | Places | Explicit local export, SFTP/WebDAV saved locations, connect/reconnect/disconnect/remove, credentials and observed SSH host-key confirmation | Device support and remaining native connection settings |
-| Settings | Native UI theme in memory | Shared settings/workspaces, persistence, localization and accessibility checks |
+| Settings | Persistent theme/view preferences, favorites, sessions, named workspaces and shelf; native properties and SHA-256 | Complete native settings, localization and accessibility checks |
 | OS integration | Server uses its host's native file engine | Expose supported host features with explicit capability negotiation |
 
 The browser has one top-level GPUI window. Native popup/Quick Look window behavior must
@@ -105,8 +105,8 @@ be adapted into that window; the browser backend explicitly refuses a second top
 window. OS operations act on the server, not on the browser user's computer.
 
 Jobs and undo metadata are kept in memory until restart, at most 256 jobs per process.
-There are at most 16 retained searches; clients cancel completed/superseded searches.
-Partial native operations retain their undo metadata and report errors. Arbitrary programs,
+Directory watch leases expire after 60 seconds without client polling. There are at most 16 retained searches; clients cancel completed/superseded searches.
+Local conflicts use the same scan/settle planner as desktop, with explicit keep-both/replace/skip choices and metadata checks before replacement. Folder merges and copy-to-own-folder follow the native rules. Partial native operations retain their undo metadata and report errors. Arbitrary programs,
 terminals and shell extensions are not exposed as remotely executable commands.
 
 ## Office / RAW previews and remote connections

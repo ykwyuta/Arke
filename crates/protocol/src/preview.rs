@@ -26,3 +26,46 @@ pub struct ImagePreview {
     /// Capture metadata; GPS is intentionally not included by the native decoder.
     pub metadata: Vec<(String, String)>,
 }
+
+/// One native PDF page rendered on the host.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PdfPreview {
+    /// Encoded upright page image.
+    pub image: ImagePreview,
+    /// Zero-based requested page.
+    pub page: u32,
+    /// Total pages.
+    pub pages: u32,
+}
+/// One member of an archive directory.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ArchiveItem {
+    /// Safe archive-relative path.
+    pub path: String,
+    /// Uncompressed length.
+    pub size: u64,
+    /// A folder.
+    pub directory: bool,
+}
+/// Native archive listing; no member is extracted for preview.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ArchivePreview {
+    /// Members in tree order.
+    pub items: Vec<ArchiveItem>,
+    /// Total files seen.
+    pub files: usize,
+    /// Total folders seen.
+    pub directories: usize,
+    /// Uncompressed bytes seen.
+    pub size: u64,
+    /// All members were read within the native limit.
+    pub complete: bool,
+}
+/// A stream played by the browser's media controls.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MediaPreview {
+    /// Whether this stream contains video.
+    pub video: bool,
+    /// Media MIME type supplied by the native host.
+    pub mime: String,
+}
