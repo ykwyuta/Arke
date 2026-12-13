@@ -94,8 +94,8 @@ A compiled dependency alone does not make its features available remotely.
 | Area | Current implementation | Required for native parity |
 | --- | --- | --- |
 | UI | Original GPUI backend, theme, icons, buttons, text inputs; tabs and split panes | Share the native workspace/explorer views and complete command/key bindings |
-| Directory | Native filters and eight sort columns, folder totals, image dimensions, directory watches, virtualized details/icon/photo grids and Miller columns | Entry deltas, complete grouping/column settings and native photo wall layout |
-| Search | Native recursive/name/content search, export-scoped background index, indexed search and live index status | Ranking/history and host journal integration |
+| Directory | Native filters and eight sort columns, folder totals, image dimensions, directory watches, virtualized details/icons, shared native photo masonry and Miller columns | Entry deltas, complete grouping/column settings and the photo timeline |
+| Search | Native recursive/name/content search, export-scoped background index, indexed search, recent queries and live index status | Native history ranking and host journal integration |
 | Operations | Native copy/move/rename/mkdir/new file/recycle/delete, batch rename, local conflict dialogs, undo/redo, drive queues, pause/cancel, full job history, ZIP creation/extraction, verification and persistent shelf | Remote conflict handling and remaining native operation controls |
 | Transfers | Streamed local/remote uploads and downloads; HTTP ranges for local/SFTP/WebDAV files | Directory downloads, drag/drop, upload progress |
 | Preview | Selectable native highlighted text, Markdown, DOCX/XLSX/PPTX variants, images/embedded-JPEG RAW, paged PDF, archive listing and browser audio/video controls | Remaining native preview commands/formats, find and full-file text paging |
@@ -219,3 +219,7 @@ Common file-list shortcuts include Ctrl+L/F (location/search), Ctrl+T/W and Ctrl
 F2, Ctrl+A/C/X/V, Ctrl+Z/Y (undo/redo), Shift+Delete and Home/End/PageUp/PageDown.
 Grid arrow navigation follows rows, and keyboard selection scrolls into view.
 Browser-reserved shortcuts can vary; the visible controls remain available.
+
+The photo wall shares the desktop masonry and keyboard navigation algorithm in `arke-types::photo_layout`.
+Thumbnail caching uses the original memory/disk cache, keyed by size and nanosecond modification time.
+Search selections use portable full-path identities so same-named results remain independent.

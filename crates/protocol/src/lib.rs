@@ -344,6 +344,9 @@ pub struct Capabilities {
 /// Portable directory entry, with no native path or OS handle.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
+    /// Lazy portable path identity for selection; never serialized.
+    #[serde(skip)]
+    pub selection_key: std::sync::OnceLock<std::sync::Arc<str>>,
     /// Name as listed.
     pub name: std::sync::Arc<str>,
     /// Export-relative path.
@@ -465,13 +468,36 @@ impl Failure {
 
 impl arke_types::selection::NamedEntry for Entry {
     fn selection_name(&self) -> &std::sync::Arc<str> {
-        &self.name
+        self.selection_key
+            .get_or_init(|| std::sync::Arc::from(self.path.as_str()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_name_search_hits_have_distinct_selection_identities() -> Result<(), serde_json::Error> {
+        let entry = |path: &str| {
+            serde_json::from_value::<Entry>(serde_json::json!({
+                "path": path, "name": "report.txt", "directory": false, "category": "Text", "size": 1, "modified": null
+            }))
+        };
+        let entries = vec![entry("/a/report.txt")?, entry("/b/report.txt")?];
+        let mut selection = arke_types::selection::Selection::default();
+        selection.select_only(&entries, 0);
+        assert!(selection.contains("/a/report.txt"));
+        assert!(!selection.contains("/b/report.txt"));
+        selection.toggle(&entries, 1);
+        assert_eq!(selection.len(), 2);
+        assert!(
+            serde_json::to_value(&entries[0])?
+                .get("selection_key")
+                .is_none()
+        );
+        Ok(())
+    }
 
     #[test]
     fn unicode_commands_round_trip() -> Result<(), serde_json::Error> {

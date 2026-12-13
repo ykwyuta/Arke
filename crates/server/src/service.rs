@@ -29,6 +29,7 @@ pub struct Service {
     plans: crate::plans::Plans,
     watches: crate::watches::Watches,
     workspace: crate::workspace::Workspace,
+    thumbnails: arke_core::thumb_cache::ThumbCache,
     pub(crate) connections: Arc<Connections>,
     searches: Mutex<HashMap<u64, Search>>,
     next_search: AtomicU64,
@@ -58,6 +59,10 @@ impl Service {
             watches: crate::watches::Watches::default(),
             plans: crate::plans::Plans::default(),
             workspace: crate::workspace::Workspace::new(state)?,
+            thumbnails: arke_core::thumb_cache::ThumbCache::new(
+                32 * 1024 * 1024,
+                state.map(|p| (p.join("thumbnails"), 512 * 1024 * 1024)),
+            ),
             root,
             searches: Mutex::default(),
             next_search: AtomicU64::new(1),
@@ -300,23 +305,51 @@ impl Service {
 
     fn thumbnail(&self, path: String) -> Result<Reply, Failure> {
         let local = self.preview_path(&path)?;
-        let image = if arke_formats::raw::is_raw_extension(
-            local
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or_default(),
-        ) {
-            arke_core::thumbs::raw_photo(&arke_core::RealFs, &local, 256)
-                .map(|p| p.image)
-                .ok_or_else(|| Failure::new("image", "No embedded thumbnail"))?
-        } else {
-            let bytes = self.root_or_cached_read(&path, &local)?;
-            arke_core::thumbs::decode_photo(&bytes, 256)
-                .map_err(|e| Failure::new("image", e.to_string()))?
-                .image
+        let entry = arke_core::RealFs.stat(&local).map_err(io_failure)?;
+        let key = arke_core::thumb_cache::ThumbKey {
+            path: local.clone(),
+            modified: entry.modified,
+            size: entry.size,
+            px: 256,
         };
+        let image = self
+            .thumbnails
+            .load(&key, || self.decode_thumbnail(&path, &local).ok())
+            .ok_or_else(|| Failure::new("image", "No supported thumbnail was found"))?;
         crate::rich_preview::image(&image).map(Reply::Image)
     }
+
+    fn decode_thumbnail(
+        &self,
+        path: &str,
+        local: &Path,
+    ) -> Result<arke_core::thumbs::Thumbnail, Failure> {
+        let ext = local
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        if ext.eq_ignore_ascii_case("pdf") {
+            #[cfg(windows)]
+            let rendered = arke_platform::windows::pdf::render_page(local, 0, (256, 256));
+            #[cfg(target_os = "linux")]
+            let rendered = arke_platform::linux::pdf::render_page(local, 0, (256, 256));
+            return rendered
+                .map(|r| r.image)
+                .map_err(|e| Failure::new("pdf", e.to_string()));
+        }
+        if arke_formats::raw::is_raw_extension(ext) {
+            return arke_core::thumbs::raw_photo(&arke_core::RealFs, local, 256)
+                .map(|p| p.image)
+                .ok_or_else(|| Failure::new("image", "No embedded thumbnail"));
+        }
+        if let Some(design) = arke_core::filetype::design_file(ext) {
+            return arke_core::thumbs::design_thumbnail(&arke_core::RealFs, local, design, 256)
+                .ok_or_else(|| Failure::new("image", "No embedded thumbnail"));
+        }
+        arke_core::thumbs::decode_thumbnail(&self.root_or_cached_read(path, local)?, 256)
+            .map_err(|e| Failure::new("image", e.to_string()))
+    }
+
     fn list(&self, path: &str, query: &str, hidden: bool) -> Result<Reply, Failure> {
         self.list_with(
             path,
@@ -567,6 +600,7 @@ impl Service {
 
 fn portable_entry(root: &Root, entry: &arke_core::Entry, path: &Path) -> Result<Entry, Failure> {
     Ok(Entry {
+        selection_key: std::sync::OnceLock::new(),
         name: Arc::clone(&entry.name),
         path: root.virtual_path(path).map_err(io_failure)?,
         directory: entry.is_dir_like(),
@@ -604,6 +638,7 @@ fn io_failure(error: std::io::Error) -> Failure {
 
 fn remote_entry(entry: &arke_core::Entry, path: String) -> Entry {
     Entry {
+        selection_key: std::sync::OnceLock::new(),
         name: Arc::clone(&entry.name),
         path,
         directory: entry.is_dir_like(),

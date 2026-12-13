@@ -88,3 +88,62 @@ fn raw_preview_uses_embedded_jpeg_and_native_orientation() {
             .is_err()
     );
 }
+
+#[test]
+fn native_thumbnail_cache_invalidates_even_for_changes_within_one_second() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let path = root.path().join("photo.bmp");
+    let write = |color, nanos| {
+        image::RgbImage::from_pixel(8, 8, image::Rgb(color))
+            .save(&path)
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::new(2_000_000_000, nanos),
+            ))
+            .unwrap();
+    };
+    let thumbnail = |service: &Service| {
+        let Reply::Image(image) = service
+            .dispatch(Request {
+                version: VERSION,
+                id: 1,
+                command: Command::Thumbnail {
+                    path: "/photo.bmp".into(),
+                },
+            })
+            .result
+            .unwrap()
+        else {
+            panic!("thumbnail")
+        };
+        image::load_from_memory(
+            &base64::engine::general_purpose::STANDARD
+                .decode(image.png)
+                .unwrap(),
+        )
+        .unwrap()
+        .to_rgb8()
+        .get_pixel(0, 0)
+        .0
+    };
+    let service = Service::with_state(root.path(), Some(state.path())).unwrap();
+    write([255, 0, 0], 100_000_000);
+    let original_size = std::fs::metadata(&path).unwrap().len();
+    let first = thumbnail(&service);
+    assert!(first[0] > first[2]);
+    let cached = thumbnail(&service);
+    assert!(cached[0] > cached[2]);
+    write([0, 0, 255], 200_000_000);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), original_size);
+    let second = thumbnail(&service);
+    assert!(second[2] > second[0]);
+    drop(service);
+    let service = Service::with_state(root.path(), Some(state.path())).unwrap();
+    let restored = thumbnail(&service);
+    assert!(restored[2] > restored[0]);
+}

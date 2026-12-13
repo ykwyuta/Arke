@@ -97,6 +97,10 @@ fn parity_files(files: &std::path::Path) -> anyhow::Result<()> {
     std::fs::write(folder.join(".hidden.txt"), "hidden")?;
     image::RgbImage::from_pixel(320, 180, image::Rgb([40, 140, 220]))
         .save(folder.join("Picture.png"))?;
+    image::RgbImage::from_pixel(180, 320, image::Rgb([220, 100, 60]))
+        .save(folder.join("Portrait.png"))?;
+    image::RgbImage::from_pixel(480, 180, image::Rgb([80, 180, 100]))
+        .save(folder.join("Wide.png"))?;
     std::fs::write(
         folder.join("Document.md"),
         "# Browser Markdown\n\n**Bold** *italic* ~~strike~~ `code` [link](https://example.com/)\n\n![picture](Picture.png)\n\n- [x] Shared parser\n- [ ] Pending item\n\n| Name | State |\n| ---- | ----- |\n| Web | Ready |\n\n```rust\nfn main() { println!(\"Rust/WASM\"); }\n```\n",

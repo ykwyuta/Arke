@@ -20,6 +20,7 @@ use crate::{Client, transport::Fetch};
 
 mod keys;
 mod live;
+mod photos;
 mod state;
 mod tools;
 mod views;
@@ -56,6 +57,7 @@ struct Pane {
     watch_path: String,
     reveal: Option<String>,
     scroll: gpui::UniformListScrollHandle,
+    photos: std::cell::RefCell<Option<photos::Layout>>,
     listing: Rc<Listing>,
     selected: Selection<Entry>,
     history: Vec<String>,
@@ -83,7 +85,8 @@ impl Drop for UploadPicker {
 
 struct Browser {
     remote: Remote,
-    thumbnails: std::collections::HashMap<String, Option<std::sync::Arc<gpui::Image>>>,
+    thumbnails: std::collections::HashMap<String, Option<photos::Thumbnail>>,
+    thumbnail_generation: u64,
     listings: std::collections::HashMap<String, Rc<Listing>>,
     tabs: Vec<Tab>,
     closed_tabs: Vec<arke_protocol::SavedTab>,
@@ -138,6 +141,7 @@ impl Browser {
         let mut browser = Self {
             remote: Rc::new(Client::new(Fetch)),
             thumbnails: std::collections::HashMap::default(),
+            thumbnail_generation: 0,
             listings: std::collections::HashMap::default(),
             tabs: vec![],
             closed_tabs: vec![],
@@ -231,10 +235,19 @@ impl Browser {
             self.subscriptions.push(cx.subscribe_in(
                 &search_input,
                 window,
-                move |this, _, event, _, cx| {
+                move |this, input, event, _, cx| {
                     if matches!(event, InputEvent::Changed | InputEvent::Confirm) {
                         this.tab = tab;
                         this.active = pane;
+                        if matches!(event, InputEvent::Confirm) {
+                            let query = input.read(cx).text().trim().to_owned();
+                            if !query.is_empty() {
+                                this.preferences.history.retain(|old| old != &query);
+                                this.preferences.history.insert(0, query);
+                                this.preferences.history.truncate(200);
+                                this.save_state(cx);
+                            }
+                        }
                         this.load(tab, pane, cx);
                     }
                 },
@@ -244,6 +257,7 @@ impl Browser {
                 watch_path: String::new(),
                 reveal: None,
                 scroll: gpui::UniformListScrollHandle::new(),
+                photos: std::cell::RefCell::new(None),
                 listing: Rc::new(Listing {
                     path: "/".into(),
                     entries: vec![],
@@ -472,7 +486,7 @@ impl Browser {
         pane.listing
             .entries
             .iter()
-            .filter(|entry| pane.selected.contains(&entry.name))
+            .filter(|entry| pane.selected.contains(&entry.path))
             .map(|entry| entry.path.clone())
             .collect()
     }
@@ -708,7 +722,7 @@ impl Browser {
                 .listing
                 .entries
                 .iter()
-                .filter(|entry| pane.selected.contains(&entry.name))
+                .filter(|entry| pane.selected.contains(&entry.path))
                 .collect();
             let exts: Vec<String> = entries
                 .iter()
@@ -759,7 +773,11 @@ impl Browser {
         let item = item.clone();
         let open_item = item.clone();
 
-        let chosen = self.tabs[tab].panes[index].selected.contains(&item.name);
+        let pane = &self.tabs[tab].panes[index];
+        let search_result = self.indexed
+            || pane.recursive
+            || pane.search_input.read(cx).text().contains("content:");
+        let chosen = pane.selected.contains(&item.path);
         div()
             .id(("file", row))
             .w_full()
@@ -785,7 +803,15 @@ impl Browser {
                 div()
                     .flex_1()
                     .overflow_hidden()
-                    .child(item.name.to_string()),
+                    .child(item.name.to_string())
+                    .when(search_result, |view| {
+                        view.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::text_muted())
+                                .child(item.path.clone()),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -880,7 +906,10 @@ impl Browser {
                     .child(div().w_24().child("Size")),
             )
             .child(match self.preferences.view.mode {
-                arke_protocol::ViewMode::Icons | arke_protocol::ViewMode::Photos => {
+                arke_protocol::ViewMode::Photos => {
+                    self.photo_view(index, window, cx).into_any_element()
+                }
+                arke_protocol::ViewMode::Icons => {
                     self.grid_view(index, window, cx).into_any_element()
                 }
                 arke_protocol::ViewMode::Columns => self.columns_view(index, cx).into_any_element(),
@@ -947,7 +976,7 @@ impl Browser {
             .listing
             .entries
             .iter()
-            .find(|item| pane.selected.contains(&item.name))
+            .find(|item| pane.selected.contains(&item.path))
             .cloned()
         {
             self.open(item, cx);
@@ -1238,7 +1267,15 @@ impl Render for Browser {
                             .on_click(cx.listener(|this, _, window, cx| this.add_tab(window, cx))),
                     ),
             )
-            .child(div().flex().gap_1().px_2().children(tabs))
+            .child(
+                div()
+                    .id("tab-bar")
+                    .flex()
+                    .gap_1()
+                    .px_2()
+                    .overflow_x_scroll()
+                    .children(tabs),
+            )
             .child(toolbar)
             .when(self.panel == Some(Panel::View), |view| {
                 view.child(self.view_panel(cx))
@@ -1284,6 +1321,9 @@ pub fn start() {
         .run(|cx| {
             if let Err(error) = cx.text_system().add_fonts(vec![
                 Cow::Borrowed(include_bytes!("../assets/fonts/NotoSans-Regular.ttf")),
+                Cow::Borrowed(include_bytes!("../assets/fonts/NotoSans-Bold.ttf")),
+                Cow::Borrowed(include_bytes!("../assets/fonts/NotoSans-Italic.ttf")),
+                Cow::Borrowed(include_bytes!("../assets/fonts/NotoSans-BoldItalic.ttf")),
                 Cow::Borrowed(include_bytes!("../assets/fonts/NotoSansMono-Regular.ttf")),
             ]) {
                 web_sys::console::error_1(&JsValue::from_str(&error.to_string()));

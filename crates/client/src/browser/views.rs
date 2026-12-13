@@ -57,16 +57,23 @@ impl Browser {
         }
     }
     fn thumbnail(&mut self, item: &Entry, cx: &mut Context<Self>) -> Option<Arc<gpui::Image>> {
-        if !matches!(item.category, arke_types::FileKind::Image) {
+        if !matches!(
+            item.category,
+            arke_types::FileKind::Image | arke_types::FileKind::Pdf
+        ) && !item.name.ends_with(".epub")
+            && !item.name.ends_with(".ai")
+        {
             return None;
         }
         if let Some(image) = self.thumbnails.get(&item.path) {
-            return image.clone();
+            return image.as_ref().map(|image| Arc::clone(&image.image));
         }
         if self.thumbnails.len() >= 512 {
             self.thumbnails.clear();
+            self.thumbnail_generation += 1;
         }
         let path = item.path.clone();
+        let generation = self.thumbnail_generation;
         self.thumbnails.insert(path.clone(), None);
         let remote = Rc::clone(&self.remote);
         cx.spawn(async move |this, cx| {
@@ -74,15 +81,21 @@ impl Browser {
                 .execute(Command::Thumbnail { path: path.clone() })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if this.thumbnail_generation != generation {
+                    return;
+                }
                 if let Ok(Reply::Image(image)) = reply {
                     use base64::Engine as _;
                     if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(image.png) {
                         this.thumbnails.insert(
                             path,
-                            Some(Arc::new(gpui::Image::from_bytes(
-                                gpui::ImageFormat::Png,
-                                bytes,
-                            ))),
+                            Some(photos::Thumbnail {
+                                aspect: image.width as f32 / image.height.max(1) as f32,
+                                image: Arc::new(gpui::Image::from_bytes(
+                                    gpui::ImageFormat::Png,
+                                    bytes,
+                                )),
+                            }),
                         );
                     }
                 }
@@ -92,7 +105,7 @@ impl Browser {
         .detach();
         None
     }
-    fn tile(
+    pub(super) fn tile(
         &mut self,
         tab: usize,
         index: usize,
@@ -102,13 +115,15 @@ impl Browser {
     ) -> gpui::Stateful<gpui::Div> {
         let item = entry.clone();
         let image = self.thumbnail(entry, cx);
-        let selected = self.tabs[tab].panes[index].selected.contains(&entry.name);
+        let photo = self.preferences.view.mode == arke_protocol::ViewMode::Photos;
+        let selected = self.tabs[tab].panes[index].selected.contains(&entry.path);
         div()
             .id(("tile", position))
             .flex_1()
             .min_w_0()
             .h_full()
-            .p_2()
+            .when(!photo, Styled::p_2)
+            .relative()
             .flex()
             .flex_col()
             .items_center()
@@ -118,8 +133,8 @@ impl Browser {
             .when(selected, |view| view.bg(theme::selection()))
             .child(if let Some(image) = image {
                 gpui::img(image)
-                    .w(px(120.))
-                    .h(px(108.))
+                    .when(photo, Styled::size_full)
+                    .when(!photo, |view| view.w(px(120.)).h(px(108.)))
                     .object_fit(gpui::ObjectFit::Contain)
                     .into_any_element()
             } else {
@@ -137,6 +152,9 @@ impl Browser {
                 div()
                     .w_full()
                     .overflow_hidden()
+                    .when(photo, |view| {
+                        view.absolute().bottom_0().left_0().bg(theme::wash()).px_1()
+                    })
                     .child(entry.name.to_string()),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -162,7 +180,7 @@ impl Browser {
             }))
     }
     pub(super) fn grid_columns(&self, window: &Window) -> usize {
-        let width = if self.tabs[self.tab].split {
+        let width = if self.tabs[self.tab].split && window.bounds().size.width >= px(800.) {
             window.bounds().size.width / 2.
         } else {
             window.bounds().size.width

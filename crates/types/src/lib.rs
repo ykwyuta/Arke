@@ -61,3 +61,6 @@ pub mod names;
 
 /// Shared Markdown preview tree.
 pub mod markdown;
+
+/// Shared native photo masonry and keyboard navigation.
+pub mod photo_layout;

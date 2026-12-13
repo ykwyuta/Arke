@@ -109,10 +109,12 @@ impl Browser {
         true
     }
     fn move_cursor(&mut self, key: &str, extend: bool, window: &Window, cx: &mut Context<Self>) {
-        let grid = matches!(
-            self.preferences.view.mode,
-            arke_protocol::ViewMode::Icons | arke_protocol::ViewMode::Photos
-        );
+        if self.preferences.view.mode == arke_protocol::ViewMode::Photos
+            && self.move_photo(key, extend, window, cx)
+        {
+            return;
+        }
+        let grid = self.preferences.view.mode == arke_protocol::ViewMode::Icons;
         let columns = if grid { self.grid_columns(window) } else { 1 };
         let pane = &mut self.tabs[self.tab].panes[self.active];
         let entries = &pane.listing.entries;

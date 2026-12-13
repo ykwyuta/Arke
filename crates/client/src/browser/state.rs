@@ -10,6 +10,7 @@ impl Browser {
             .map(|(i, tab)| {
                 div()
                     .flex()
+                    .flex_shrink_0()
                     .gap_1()
                     .child(
                         Button::new(("tab", i), tab.panes[0].listing.path.clone()).on_click(
@@ -321,6 +322,41 @@ impl Browser {
                 )),
             )
     }
+    fn recent_searches(&self, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .children(
+                self.preferences
+                    .history
+                    .iter()
+                    .take(12)
+                    .enumerate()
+                    .map(|(index, query)| {
+                        let query = query.clone();
+                        Button::new(("recent-search", index), query.clone()).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.tabs[this.tab].panes[this.active]
+                                    .search_input
+                                    .update(cx, |input, cx| input.set_text(query.clone(), cx));
+                                this.load(this.tab, this.active, cx);
+                            },
+                        ))
+                    }),
+            )
+            .when(!self.preferences.history.is_empty(), |view| {
+                view.child(
+                    Button::new("clear-searches", "Clear recent searches").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.preferences.history.clear();
+                            this.save_state(cx);
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
+    }
     pub(super) fn view_panel(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let favorites = self.preferences.favorites.clone();
         let workspaces = self.preferences.workspaces.clone();
@@ -335,6 +371,7 @@ impl Browser {
             .child(self.mode_controls(cx))
             .child(Self::sort_controls(cx))
             .child(self.workspace_controls(cx))
+            .child(self.recent_searches(cx))
             .child(
                 div()
                     .flex()

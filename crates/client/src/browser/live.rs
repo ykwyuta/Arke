@@ -79,6 +79,10 @@ impl Browser {
                 }
             }
         }
+        if !reload.is_empty() {
+            self.thumbnails.clear();
+            self.thumbnail_generation += 1;
+        }
         for (tab, pane) in reload {
             self.load(tab, pane, cx);
         }

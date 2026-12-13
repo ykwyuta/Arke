@@ -172,3 +172,6 @@ pub mod checksum;
 
 /// Shared native batch naming rules.
 pub use arke_types::names;
+
+/// Portable native photo masonry.
+pub use arke_types::photo_layout;
