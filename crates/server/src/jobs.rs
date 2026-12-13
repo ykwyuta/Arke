@@ -12,6 +12,7 @@ use parking_lot::Mutex;
 use crate::root::Root;
 
 struct Record {
+    label: String,
     progress: Arc<OpProgress>,
     operation: Option<Operation>,
     planned: Option<SettledOp>,
@@ -35,67 +36,83 @@ pub(crate) struct Jobs {
 }
 
 impl Jobs {
-    /// Start one mutation worker to prevent jobs racing one another.
+    /// Bounded workers use the desktop queue to serialize work touching the same drive.
     pub(crate) fn new(
         root: Arc<Root>,
         connections: Arc<crate::connections::Connections>,
     ) -> io::Result<Self> {
         let records: Records = Arc::default();
         let (sender, receiver) = mpsc::sync_channel(32);
-        let worker_records = Arc::clone(&records);
+        let receiver = Arc::new(Mutex::new(receiver));
         let queue = Arc::new(arke_platform::queue::Queue::default());
-        let worker_queue = Arc::clone(&queue);
-        std::thread::Builder::new()
-            .name("web-file-operations".into())
-            .spawn(move || {
-                while let Ok((id, work)) = receiver.recv() {
-                    let Some(record) = worker_records.lock().get(&id).cloned() else {
-                        continue;
-                    };
-                    if record.progress.cancel.load(Ordering::Relaxed) {
-                        record.state.lock().0 = JobState::Cancelled;
-                        continue;
-                    }
-                    let Some(_turn) =
-                        worker_queue.enter(vec!["export".into()], true, &record.progress)
-                    else {
-                        record.state.lock().0 = JobState::Cancelled;
-                        continue;
-                    };
-                    record.state.lock().0 = JobState::Running;
-                    let result = match work {
-                        Work::Plain(operation) => {
-                            if crate::remote_ops::needed(&operation) {
-                                crate::remote_ops::execute(
-                                    &root,
-                                    &connections,
-                                    operation,
-                                    &record.progress,
-                                )
-                                .map(|outcome| (outcome, None))
-                            } else {
-                                execute(&root, &worker_records, &record, operation)
+        for worker in 0..8 {
+            let worker_records = Arc::clone(&records);
+            let worker_queue = Arc::clone(&queue);
+            let receiver = Arc::clone(&receiver);
+            let root = Arc::clone(&root);
+            let connections = Arc::clone(&connections);
+            std::thread::Builder::new()
+                .name(format!("web-file-operations-{worker}"))
+                .spawn(move || {
+                    loop {
+                        let packet = receiver.lock().recv();
+                        let Ok((id, work)) = packet else {
+                            break;
+                        };
+                        let Some(record) = worker_records.lock().get(&id).cloned() else {
+                            continue;
+                        };
+                        if record.progress.cancel.load(Ordering::Relaxed) {
+                            record.state.lock().0 = JobState::Cancelled;
+                            continue;
+                        }
+                        let original = match &work {
+                            Work::Plain(operation) => Some(operation),
+                            Work::Planned(_) => record.operation.as_ref(),
+                        };
+                        let keys = original.map_or_else(
+                            || vec!["export".into()],
+                            |operation| drive_keys(&root, &connections, &worker_records, operation),
+                        );
+                        let Some(_turn) = worker_queue.enter(keys, true, &record.progress) else {
+                            record.state.lock().0 = JobState::Cancelled;
+                            continue;
+                        };
+                        record.state.lock().0 = JobState::Running;
+                        let result = match work {
+                            Work::Plain(operation) => {
+                                if crate::remote_ops::needed(&operation) {
+                                    crate::remote_ops::execute(
+                                        &root,
+                                        &connections,
+                                        operation,
+                                        &record.progress,
+                                    )
+                                    .map(|outcome| (outcome, None))
+                                } else {
+                                    execute(&root, &worker_records, &record, operation)
+                                }
+                            }
+                            Work::Planned(operation) => execute_planned(&root, &record, operation),
+                        };
+                        let mut state = record.state.lock();
+                        match result {
+                            Ok((outcome, undo)) => {
+                                state.0 = if matches!(outcome, OpOutcome::Cancelled) {
+                                    JobState::Cancelled
+                                } else {
+                                    JobState::Done
+                                };
+                                state.2 = undo;
+                            }
+                            Err(error) => {
+                                state.0 = JobState::Failed;
+                                state.1 = Some(error);
                             }
                         }
-                        Work::Planned(operation) => execute_planned(&root, &record, operation),
-                    };
-                    let mut state = record.state.lock();
-                    match result {
-                        Ok((outcome, undo)) => {
-                            state.0 = if matches!(outcome, OpOutcome::Cancelled) {
-                                JobState::Cancelled
-                            } else {
-                                JobState::Done
-                            };
-                            state.2 = undo;
-                        }
-                        Err(error) => {
-                            state.0 = JobState::Failed;
-                            state.1 = Some(error);
-                        }
                     }
-                }
-            })?;
+                })?;
+        }
         Ok(Self {
             records,
             sender,
@@ -152,7 +169,7 @@ impl Jobs {
         if records.len() >= 256 {
             return Err(Failure::new(
                 "limit",
-                "Job history is full; restart the service after completing or undoing operations",
+                "Job history is full; clear completed history from Job history after reviewing its undo records",
             ));
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
@@ -160,6 +177,10 @@ impl Jobs {
             id,
             Arc::new(Record {
                 progress: Arc::default(),
+                label: match &work {
+                    Work::Plain(op) => label(op),
+                    Work::Planned(_) => original.as_ref().map_or_else(String::new, label),
+                },
                 operation: original,
                 planned: match &work {
                     Work::Planned(op) => Some(op.clone()),
@@ -187,6 +208,9 @@ impl Jobs {
                 let state = record.state.lock();
                 Job {
                     id,
+                    label: record.label.clone(),
+                    queue_position: record.progress.queue_place.load(Ordering::Relaxed),
+                    queue_length: record.progress.queue_total.load(Ordering::Relaxed),
                     state: state.0,
                     error: state.1.clone(),
                     can_undo: state.2.is_some(),
@@ -197,6 +221,22 @@ impl Jobs {
                 }
             })
             .collect()
+    }
+
+    pub(crate) fn clear(&self) -> Result<(), Failure> {
+        let mut records = self.records.lock();
+        if records
+            .values()
+            .any(|r| matches!(r.state.lock().0, JobState::Queued | JobState::Running))
+        {
+            return Err(Failure::new(
+                "busy",
+                "Wait for or cancel active jobs before clearing history",
+            ));
+        }
+        records.clear();
+        drop(records);
+        Ok(())
     }
 
     /// Cancellation is cooperative and preserves the native engine's undo metadata.
@@ -210,6 +250,87 @@ impl Jobs {
         record.progress.cancel.store(true, Ordering::Relaxed);
         Ok(())
     }
+}
+
+fn label(operation: &Operation) -> String {
+    match operation {
+        Operation::Copy { paths, destination } => {
+            format!("Copy {} items → {destination}", paths.len())
+        }
+        Operation::Move { paths, destination } => {
+            format!("Move {} items → {destination}", paths.len())
+        }
+        Operation::Compress { paths, destination } => {
+            format!("Compress {} items → {destination}", paths.len())
+        }
+        Operation::Delete { paths } => format!("Delete {} items permanently", paths.len()),
+        Operation::Recycle { paths } => format!("Recycle {} items", paths.len()),
+        Operation::NewFile { path } => format!("New file {path}"),
+        Operation::Mkdir { path } => format!("New folder {path}"),
+        Operation::Rename { path, name } => format!("Rename {path} → {name}"),
+        Operation::RenameMany { items } => format!("Rename {} items", items.len()),
+        Operation::Extract {
+            path, destination, ..
+        } => format!("Extract {path} → {destination}"),
+        Operation::Verify { source, copy } => format!("Verify {source} ↔ {copy}"),
+        Operation::Undo { job } => format!("Undo #{job}"),
+        Operation::Redo { job } => format!("Redo #{job}"),
+    }
+}
+
+fn drive_keys(
+    root: &Root,
+    connections: &crate::connections::Connections,
+    records: &Records,
+    operation: &Operation,
+) -> Vec<String> {
+    let paths: Vec<&str> = match operation {
+        Operation::Copy { paths, destination }
+        | Operation::Move { paths, destination }
+        | Operation::Compress { paths, destination } => paths
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(destination.as_str()))
+            .collect(),
+        Operation::Delete { paths } | Operation::Recycle { paths } => {
+            paths.iter().map(String::as_str).collect()
+        }
+        Operation::NewFile { path }
+        | Operation::Mkdir { path }
+        | Operation::Rename { path, .. } => vec![path],
+        Operation::RenameMany { items } => items.iter().map(|(path, _)| path.as_str()).collect(),
+        Operation::Extract {
+            path, destination, ..
+        } => vec![path, destination],
+        Operation::Verify { source, copy } => vec![source, copy],
+        Operation::Undo { job } | Operation::Redo { job } => {
+            let original = records.lock().get(job).and_then(|r| r.operation.clone());
+            return original.map_or_else(
+                || vec!["export".into()],
+                |op| drive_keys(root, connections, records, &op),
+            );
+        }
+    };
+    let mut keys = Vec::new();
+    for path in paths {
+        let key = if path.starts_with(crate::connections::PREFIX) {
+            connections
+                .resolve(path)
+                .map_or_else(|_| "remote".into(), |url| url.origin())
+        } else {
+            root.resolve(path, true).map_or_else(
+                |_| "export".into(),
+                |path| arke_platform::queue::drive_key(&path),
+            )
+        };
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    if keys.is_empty() {
+        keys.push("export".into());
+    }
+    keys
 }
 
 fn execute_planned(

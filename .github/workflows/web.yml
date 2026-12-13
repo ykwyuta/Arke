@@ -1,9 +1,9 @@
 name: Rust web interface
 on:
   push:
-    paths: ['crates/client/**', 'crates/protocol/**', 'crates/server/**', 'crates/types/**', 'crates/core/**', 'crates/ui/**', 'crates/platform/**', 'crates/formats/**', 'crates/remote/**', 'web/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/web.yml']
+    paths: ['crates/app/**', 'crates/client/**', 'crates/protocol/**', 'crates/server/**', 'crates/types/**', 'crates/core/**', 'crates/ui/**', 'crates/platform/**', 'crates/formats/**', 'crates/remote/**', 'web/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/web.yml']
   pull_request:
-    paths: ['crates/client/**', 'crates/protocol/**', 'crates/server/**', 'crates/types/**', 'crates/core/**', 'crates/ui/**', 'crates/platform/**', 'crates/formats/**', 'crates/remote/**', 'web/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/web.yml']
+    paths: ['crates/app/**', 'crates/client/**', 'crates/protocol/**', 'crates/server/**', 'crates/types/**', 'crates/core/**', 'crates/ui/**', 'crates/platform/**', 'crates/formats/**', 'crates/remote/**', 'web/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/web.yml']
 permissions:
   contents: read
 env:
@@ -38,6 +38,8 @@ jobs:
       - run: "cargo test --locked --profile web-dev -p arke-platform -p arke-server --lib queue::"
       - if: runner.os == 'Windows'
         run: cargo check --locked --profile web-dev -p arke-app --all-targets
+      - if: runner.os == 'Windows'
+        run: cargo test --locked --profile web-dev -p arke-ui --lib text_select::tests
   wasm:
     runs-on: ubuntu-latest
     steps:

@@ -38,10 +38,14 @@ impl Browser {
         })
         .detach();
     }
-    fn file_tool(&mut self, action: &str, cx: &mut Context<Self>) {
+    pub(super) fn file_tool(&mut self, action: &str, cx: &mut Context<Self>) {
         let paths = self.selected();
         let folder = self.tabs[self.tab].panes[self.active].listing.path.clone();
         match action {
+            "history" => {
+                self.panel = Some(Panel::Jobs);
+                cx.notify();
+            }
             "properties" => self.inspect(false, cx),
             "checksum" => self.inspect(true, cx),
             "new-file" => {
@@ -199,6 +203,7 @@ impl Browser {
                         ("shelf-copy", "Copy shelf here"),
                         ("shelf-move", "Move shelf here"),
                         ("shelf-clear", "Clear shelf"),
+                        ("history", "Job history"),
                     ]
                     .into_iter()
                     .map(|(id, label)| {
@@ -216,6 +221,22 @@ impl Browser {
                     .map(|path| div().child(path.clone())),
             )
     }
+    pub(super) fn history_panel(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        div().id("job-history").max_h(px(300.)).flex_shrink_0().overflow_y_scroll().p_3()
+            .border_b_1().border_color(theme::line())
+            .child(Button::new("close-history", "Close history").on_click(cx.listener(|this, _, _, cx| { this.panel = None; cx.notify(); })))
+            .child(Button::new("clear-history", "Clear completed history").disabled(self.jobs.iter().any(|j| matches!(j.state, JobState::Queued | JobState::Running)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if web_sys::window().and_then(|w| w.confirm_with_message("Forget completed jobs and their undo/redo records? Files are kept.").ok()) != Some(true) { return; }
+                    let remote = Rc::clone(&this.remote);
+                    cx.spawn(async move |this, cx| {
+                        let result = remote.execute(Command::ClearJobs).await;
+                        let _ = this.update(cx, |this, cx| { if let Err(error) = result { this.message = error.message; } else { this.jobs.clear(); } cx.notify(); });
+                    }).detach();
+                })))
+            .children(self.job_views(256, cx))
+    }
+
     pub(super) fn properties_panel(
         properties: &arke_protocol::Properties,
         cx: &mut Context<Self>,

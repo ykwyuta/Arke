@@ -18,6 +18,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::{Client, transport::Fetch};
 
+mod keys;
 mod live;
 mod state;
 mod tools;
@@ -27,6 +28,7 @@ mod views;
 enum Panel {
     View,
     Tools,
+    Jobs,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Persistence {
@@ -53,6 +55,7 @@ struct Pane {
     watch: Option<arke_protocol::WatchStatus>,
     watch_path: String,
     reveal: Option<String>,
+    scroll: gpui::UniformListScrollHandle,
     listing: Rc<Listing>,
     selected: Selection<Entry>,
     history: Vec<String>,
@@ -240,6 +243,7 @@ impl Browser {
                 watch: None,
                 watch_path: String::new(),
                 reveal: None,
+                scroll: gpui::UniformListScrollHandle::new(),
                 listing: Rc::new(Listing {
                     path: "/".into(),
                     entries: vec![],
@@ -261,6 +265,8 @@ impl Browser {
         self.active = 0;
         self.load(tab, 0, cx);
         self.load(tab, 1, cx);
+        self.save_state(cx);
+        cx.notify();
     }
 
     fn load(&mut self, tab: usize, pane: usize, cx: &mut Context<Self>) {
@@ -349,7 +355,9 @@ impl Browser {
                         this.listings
                             .insert(state.listing.path.clone(), Rc::clone(&state.listing));
                         let path = state.listing.path.clone();
-                        this.message = format!("{} items", state.listing.entries.len());
+                        if this.tab == tab && this.active == pane {
+                            this.message = format!("{} items", state.listing.entries.len());
+                        }
                         this.watch(tab, pane, path.clone(), cx);
                         if this.preferences.view.mode == arke_protocol::ViewMode::Columns {
                             this.cache_ancestors(path, cx);
@@ -885,12 +893,19 @@ impl Browser {
                             .collect()
                     }),
                 )
+                .track_scroll(&pane.scroll)
                 .flex_1()
                 .into_any_element(),
             })
     }
 
     fn copy(&mut self, moving: bool, cx: &mut Context<Self>) {
+        if !moving
+            && let Some(preview) = &self.preview
+            && preview.update(cx, |preview, cx| preview.copy_selected(cx))
+        {
+            return;
+        }
         self.clipboard = Some((self.selected(), moving));
         cx.notify();
     }
@@ -964,7 +979,7 @@ impl Browser {
                 .disabled(self.clipboard.is_none())
                 .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
             Button::new("rename", "Rename")
-                .disabled(count != 1)
+                .disabled(count == 0)
                 .on_click(cx.listener(|this, _, _, cx| this.prompt("rename", cx))),
             Button::new(
                 "recycle",
@@ -1079,11 +1094,11 @@ impl Browser {
             })),
         ]
     }
-    fn job_views(&self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+    fn job_views(&self, count: usize, cx: &mut Context<Self>) -> Vec<gpui::Div> {
         self.jobs
             .iter()
             .rev()
-            .take(4)
+            .take(count)
             .map(|job| {
                 let id = job.id;
                 div()
@@ -1093,7 +1108,8 @@ impl Browser {
                     .px_4()
                     .py_1()
                     .child(format!(
-                        "#{id} {:?} · {} / {} · {}",
+                        "#{id} {} · {:?} · {} / {} · {}",
+                        job.label,
                         job.state,
                         job.done,
                         job.total,
@@ -1144,6 +1160,11 @@ impl Browser {
             }
             return;
         }
+        if self.workspace_key(event, window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         let pane = &self.tabs[self.tab].panes[self.active];
         if pane.path_input.read(cx).focus_handle(cx).is_focused(window)
             || pane
@@ -1154,49 +1175,8 @@ impl Browser {
         {
             return;
         }
-        let key = event.keystroke.key.as_str();
-        let modifiers = event.keystroke.modifiers;
-        let control = modifiers.control || modifiers.platform;
-        match (control, key) {
-            (true, "a") => {
-                let pane = &mut self.tabs[self.tab].panes[self.active];
-                pane.selected.select_all(&pane.listing.entries);
-                cx.notify();
-            }
-            (true, "c") => self.copy(false, cx),
-            (true, "x") => self.copy(true, cx),
-            (true, "v") => self.paste(cx),
-            (false, "space" | "enter") => self.preview_selected(cx),
-            (false, "f2") => self.prompt("rename", cx),
-            (false, "delete" | "backspace") if !modifiers.alt => self.recycle(cx),
-            (false, "escape") => {
-                self.close_preview(cx);
-                cx.notify();
-            }
-            (false, "up" | "down") => {
-                let pane = &mut self.tabs[self.tab].panes[self.active];
-                let entries = &pane.listing.entries;
-                if entries.is_empty() {
-                    return;
-                }
-                let index = pane
-                    .selected
-                    .cursor_index(entries, None)
-                    .map_or(0, |index| {
-                        if key == "up" {
-                            index.saturating_sub(1)
-                        } else {
-                            (index + 1).min(entries.len() - 1)
-                        }
-                    });
-                if modifiers.shift {
-                    pane.selected.extend_to(entries, index, false);
-                } else {
-                    pane.selected.select_only(entries, index);
-                }
-                cx.notify();
-            }
-            _ => return,
+        if !self.file_key(event, window, cx) {
+            return;
         }
         window.prevent_default();
         cx.stop_propagation();
@@ -1266,6 +1246,9 @@ impl Render for Browser {
             .when(self.panel == Some(Panel::Tools), |view| {
                 view.child(self.tools_panel(cx))
             })
+            .when(self.panel == Some(Panel::Jobs), |view| {
+                view.child(self.history_panel(cx))
+            })
             .when_some(self.properties.as_ref(), |view, properties| {
                 view.child(Self::properties_panel(properties, cx))
             })
@@ -1283,7 +1266,7 @@ impl Render for Browser {
                     .border_color(theme::line())
                     .child(self.message.clone()),
             )
-            .children(self.job_views(cx))
+            .children(self.job_views(4, cx))
     }
 }
 

@@ -25,6 +25,9 @@ network calls and rendering are Rust. Generated wasm-bindgen JavaScript is runti
 The desktop and browser also share the original multi-selection implementation through
 `arke-types::selection`; the native `arke-core::Selection` import remains a type alias.
 The protocol has no GPUI types, OS paths, native handles or dependency on `arke-core`.
+Preview text selection, layout probes and copy ranges now live in `arke-ui::text_select`,
+shared unchanged with the desktop preview. Native conflict planning, operation scheduling,
+batch naming and SHA-256 are shared too.
 
 The service uses `RealFs`, Arke query parsing/filtering, native sorting, `SearchService`
 (including content search) and the native format text decoder. Jobs call the existing
@@ -93,9 +96,9 @@ A compiled dependency alone does not make its features available remotely.
 | UI | Original GPUI backend, theme, icons, buttons, text inputs; tabs and split panes | Share the native workspace/explorer views and complete command/key bindings |
 | Directory | Native filters and eight sort columns, folder totals, image dimensions, directory watches, virtualized details/icon/photo grids and Miller columns | Entry deltas, complete grouping/column settings and native photo wall layout |
 | Search | Native recursive/name/content search, export-scoped background index, indexed search and live index status | Ranking/history and host journal integration |
-| Operations | Native copy/move/rename/mkdir/new file/recycle/delete, batch rename, local conflict dialogs, undo/redo, queue pause/cancel, ZIP creation/extraction, verification and persistent shelf | Remote conflict handling, complete per-drive scheduling and remaining native operation controls |
-| Transfers | Streamed local/remote uploads and downloads; HTTP ranges for local files | Directory downloads, drag/drop, upload progress |
-| Preview | Native highlighted text, Markdown, DOCX/XLSX/PPTX variants, images/embedded-JPEG RAW, paged PDF, archive listing and browser audio/video controls | Remaining native preview commands/formats, selection/find and remote media seeking |
+| Operations | Native copy/move/rename/mkdir/new file/recycle/delete, batch rename, local conflict dialogs, undo/redo, drive queues, pause/cancel, full job history, ZIP creation/extraction, verification and persistent shelf | Remote conflict handling and remaining native operation controls |
+| Transfers | Streamed local/remote uploads and downloads; HTTP ranges for local/SFTP/WebDAV files | Directory downloads, drag/drop, upload progress |
+| Preview | Selectable native highlighted text, Markdown, DOCX/XLSX/PPTX variants, images/embedded-JPEG RAW, paged PDF, archive listing and browser audio/video controls | Remaining native preview commands/formats, find and full-file text paging |
 | Places | Explicit local export, SFTP/WebDAV saved locations, connect/reconnect/disconnect/remove, credentials and observed SSH host-key confirmation | Device support and remaining native connection settings |
 | Settings | Persistent theme/view preferences, favorites, sessions, named workspaces and shelf; native properties and SHA-256 | Complete native settings, localization and accessibility checks |
 | OS integration | Server uses its host's native file engine | Expose supported host features with explicit capability negotiation |
@@ -105,6 +108,9 @@ be adapted into that window; the browser backend explicitly refuses a second top
 window. OS operations act on the server, not on the browser user's computer.
 
 Jobs and undo metadata are kept in memory until restart, at most 256 jobs per process.
+Tools → Job history shows every retained job. Clearing it requires no active jobs and
+forgets undo/redo metadata while keeping files. Eight bounded workers use the original
+physical-drive queue; jobs sharing a drive or remote origin wait their turn.
 Directory watch leases expire after 60 seconds without client polling. There are at most 16 retained searches; clients cancel completed/superseded searches.
 Local conflicts use the same scan/settle planner as desktop, with explicit keep-both/replace/skip choices and metadata checks before replacement. Folder merges and copy-to-own-folder follow the native rules. Partial native operations retain their undo metadata and report errors. Arbitrary programs,
 terminals and shell extensions are not exposed as remotely executable commands.
@@ -195,3 +201,21 @@ ARKE_WEB_URL=http://127.0.0.1:3000 ARKE_TEST_DAV=http://127.0.0.1:PORT/ ARKE_TES
 
 The fixture contains only generated Office/RAW examples and the test credentials `arke` /
 `correct horse`. Never point these fixture servers at user data.
+
+### Additional browser acceptance checks
+
+`web/parity-smoke.cjs` uses the disposable example's `/Parity` folder. It resets that fixture's
+view preferences and completed job history, then exercises Markdown/image previews and the
+shared native text selection/clipboard, highlighted code, ZIP listing, PDF page controls,
+audio seeking/cleanup, properties/SHA-256, new files, conflict choices and tab controls.
+Run it only against disposable fixture data, as it creates files and copies them:
+
+```sh
+ARKE_WEB_URL=http://127.0.0.1:3000/ node web/parity-smoke.cjs
+```
+
+Common file-list shortcuts include Ctrl+L/F (location/search), Ctrl+T/W and Ctrl+Shift+T
+(new/close/reopen tab), Ctrl+Shift+D (duplicate tab), Alt+Left/Right/Up (navigation), F5,
+F2, Ctrl+A/C/X/V, Ctrl+Z/Y (undo/redo), Shift+Delete and Home/End/PageUp/PageDown.
+Grid arrow navigation follows rows, and keyboard selection scrolls into view.
+Browser-reserved shortcuts can vary; the visible controls remain available.

@@ -4,12 +4,11 @@ use arke_protocol::{Command, OfficePreview, Reply};
 use arke_types::office::{Block, Span};
 use arke_ui::{components::Button, theme};
 use base64::Engine as _;
-use gpui::{
-    FontStyle, FontWeight, HighlightStyle, SharedString, StyledText, Window, div, img, prelude::*,
-    px,
-};
+use gpui::{FontStyle, FontWeight, HighlightStyle, SharedString, Window, div, img, prelude::*, px};
 use std::rc::Rc;
 use std::sync::Arc;
+
+mod select;
 
 enum Data {
     Text {
@@ -36,6 +35,8 @@ pub(crate) struct PreviewPane {
     pdf: Option<(u32, u32)>,
     message: String,
     loading: bool,
+    selection: arke_ui::text_select::TextSelect,
+    scroll: gpui::ScrollHandle,
     pictures: Option<std::collections::BTreeMap<String, Arc<gpui::Image>>>,
 }
 
@@ -87,6 +88,8 @@ impl PreviewPane {
             pdf,
             message: String::new(),
             loading: false,
+            selection: arke_ui::text_select::TextSelect::default(),
+            scroll: gpui::ScrollHandle::new(),
             pictures: None,
         })
     }
@@ -105,6 +108,7 @@ impl PreviewPane {
                 this.loading = false;
                 match result {
                     Ok(Reply::Office(office)) => {
+                        this.selection.clear();
                         this.data = Data::Office(office);
                         this.message.clear();
                     }
@@ -196,9 +200,12 @@ impl PreviewPane {
             Data::Archive(archive) => archive_contents(archive),
             Data::Text { text, marks } => div()
                 .font_family(theme::mono_font())
-                .child(
-                    StyledText::new(SharedString::from(text.clone())).with_highlights(
-                        marks.iter().map(|(range, token)| {
+                .child(arke_ui::text_select::text_piece(
+                    &self.selection,
+                    SharedString::from(text.clone()),
+                    marks
+                        .iter()
+                        .map(|(range, token)| {
                             (
                                 range.clone(),
                                 HighlightStyle {
@@ -206,13 +213,15 @@ impl PreviewPane {
                                     ..Default::default()
                                 },
                             )
-                        }),
-                    ),
-                )
+                        })
+                        .collect(),
+                ))
                 .into_any_element(),
-            Data::Markdown(doc) => {
-                crate::markdown::document(doc, &self.pictures.clone().unwrap_or_default())
-            }
+            Data::Markdown(doc) => crate::markdown::document(
+                doc,
+                &self.pictures.clone().unwrap_or_default(),
+                &self.selection,
+            ),
             Data::Image {
                 image,
                 description,
@@ -242,13 +251,13 @@ impl PreviewPane {
                     document
                         .blocks
                         .iter()
-                        .map(|block| document_block(block, self.zoom)),
+                        .map(|block| document_block(block, self.zoom, &self.selection)),
                 )
                 .when(document.truncated, |view| {
                     view.child("… Native document preview limit reached")
                 })
                 .into_any_element(),
-            Data::Office(OfficePreview::Workbook(book)) => workbook(book),
+            Data::Office(OfficePreview::Workbook(book)) => workbook(book, &self.selection),
             Data::Office(OfficePreview::Presentation(deck)) => {
                 let slide = deck.slides.get(self.slide);
                 div()
@@ -260,13 +269,21 @@ impl PreviewPane {
                             div()
                                 .text_size(px(22. * self.zoom))
                                 .font_weight(FontWeight::BOLD)
-                                .child(slide.title.clone()),
+                                .child(arke_ui::text_select::text_piece(
+                                    &self.selection,
+                                    SharedString::from(slide.title.clone()),
+                                    vec![],
+                                )),
                         )
                         .children(slide.lines.iter().map(
                             |(level, line)| {
-                                div()
-                                    .pl(px(f32::from(*level) * 16.))
-                                    .child(format!("• {line}"))
+                                div().pl(px(f32::from(*level) * 16.)).child(
+                                    arke_ui::text_select::text_piece(
+                                        &self.selection,
+                                        SharedString::from(format!("• {line}")),
+                                        vec![],
+                                    ),
+                                )
                             },
                         ))
                     })
@@ -302,7 +319,10 @@ fn archive_contents(archive: &arke_protocol::ArchivePreview) -> gpui::AnyElement
         .into_any_element()
 }
 
-fn workbook(book: &arke_types::office::Workbook) -> gpui::AnyElement {
+fn workbook(
+    book: &arke_types::office::Workbook,
+    select: &arke_ui::text_select::TextSelect,
+) -> gpui::AnyElement {
     let columns = book.sheet.columns();
     let header = div()
         .flex()
@@ -333,7 +353,13 @@ fn workbook(book: &arke_types::office::Workbook) -> gpui::AnyElement {
                         .when(cell.is_some_and(|cell| cell.numeric), |view| {
                             view.text_align(gpui::TextAlign::Right)
                         })
-                        .child(cell.map_or("", |cell| cell.text.as_str()).to_owned())
+                        .child(arke_ui::text_select::text_piece(
+                            select,
+                            SharedString::from(
+                                cell.map_or("", |cell| cell.text.as_str()).to_owned(),
+                            ),
+                            vec![],
+                        ))
                 }))
         }))
         .when(
@@ -345,6 +371,7 @@ fn workbook(book: &arke_types::office::Workbook) -> gpui::AnyElement {
 
 impl Render for PreviewPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.selection.begin_frame();
         self.load_pictures(cx);
         let mut controls = vec![
             Button::new("zoom-out", "−").on_click(cx.listener(|this, _, _, cx| {
@@ -385,6 +412,7 @@ impl Render for PreviewPane {
                 Button::new("slide-back", "Previous slide")
                     .disabled(self.slide == 0)
                     .on_click(cx.listener(|this, _, _, cx| {
+                        this.selection.clear();
                         this.slide = this.slide.saturating_sub(1);
                         cx.notify();
                     })),
@@ -393,11 +421,29 @@ impl Render for PreviewPane {
                 Button::new("slide-next", "Next slide")
                     .disabled(self.slide + 1 >= length)
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selection.clear();
                         this.slide = (this.slide + 1).min(length.saturating_sub(1));
                         cx.notify();
                     })),
             );
         }
+        if matches!(
+            self.data,
+            Data::Text { .. } | Data::Markdown(_) | Data::Office(_)
+        ) {
+            controls.push(
+                Button::new("select-preview-text", "Select all text")
+                    .on_click(cx.listener(|this, _, _, cx| this.select_all(cx))),
+            );
+            controls.push(
+                Button::new("copy-preview-text", "Copy selected text")
+                    .disabled(self.selection.selected().is_none())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.copy_selected(cx);
+                    })),
+            );
+        }
+        let content = self.selectable(self.content(), cx);
         div()
             .id("rich-preview")
             .flex()
@@ -411,9 +457,10 @@ impl Render for PreviewPane {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .text_size(px(14. * self.zoom))
                     .p_2()
-                    .child(self.content()),
+                    .child(content),
             )
             .when(!self.message.is_empty(), |view| {
                 view.child(self.message.clone())
@@ -421,7 +468,7 @@ impl Render for PreviewPane {
     }
 }
 
-fn rich(spans: &[Span]) -> StyledText {
+fn rich(spans: &[Span], select: &arke_ui::text_select::TextSelect) -> gpui::Div {
     let mut text = String::new();
     let mut highlights = Vec::new();
     for span in spans {
@@ -438,22 +485,29 @@ fn rich(spans: &[Span]) -> StyledText {
             ));
         }
     }
-    StyledText::new(SharedString::from(text)).with_highlights(highlights)
+    arke_ui::text_select::text_piece(select, SharedString::from(text), highlights)
 }
-fn document_block(block: &Block, zoom: f32) -> gpui::AnyElement {
+fn document_block(
+    block: &Block,
+    zoom: f32,
+    select: &arke_ui::text_select::TextSelect,
+) -> gpui::AnyElement {
     match block {
         Block::Heading { level, spans } => div()
             .text_size(px((24. - f32::from(*level).min(4.) * 2.) * zoom))
             .font_weight(FontWeight::BOLD)
-            .child(rich(spans))
+            .child(rich(spans, select))
             .into_any_element(),
-        Block::Paragraph(spans) => div().min_h(px(8.)).child(rich(spans)).into_any_element(),
+        Block::Paragraph(spans) => div()
+            .min_h(px(8.))
+            .child(rich(spans, select))
+            .into_any_element(),
         Block::ListItem { depth, spans } => div()
             .flex()
             .gap_2()
             .pl(px(f32::from(*depth) * 16.))
             .child("•")
-            .child(rich(spans))
+            .child(rich(spans, select))
             .into_any_element(),
         Block::Table(rows) => div()
             .border_1()
@@ -470,7 +524,11 @@ fn document_block(block: &Block, zoom: f32) -> gpui::AnyElement {
                             .p_2()
                             .border_r_1()
                             .border_color(theme::line())
-                            .child(cell.clone())
+                            .child(arke_ui::text_select::text_piece(
+                                select,
+                                SharedString::from(cell.clone()),
+                                vec![],
+                            ))
                     }))
             }))
             .into_any_element(),

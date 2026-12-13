@@ -139,6 +139,7 @@ impl Browser {
         }
         self.tab = 0;
         self.active = 0;
+        window.focus(&self.focus, cx);
         cx.notify();
     }
     pub(super) fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -159,7 +160,7 @@ impl Browser {
         self.tab = active;
         self.save_state(cx);
     }
-    fn duplicate_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn duplicate_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.len() >= 64 {
             return;
         }
@@ -170,7 +171,7 @@ impl Browser {
         self.tab = active;
         self.save_state(cx);
     }
-    fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.len() >= 64 {
             return;
         }

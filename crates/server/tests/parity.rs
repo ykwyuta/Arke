@@ -538,3 +538,28 @@ fn pdf_page_navigation_uses_the_native_renderer() {
     assert_ne!(first.image.png, second.image.png);
     assert!(first.image.width > 0 && first.image.height > 0);
 }
+
+#[test]
+fn operation_history_can_be_reviewed_and_cleared_without_removing_files() {
+    let root = tempfile::tempdir().unwrap();
+    let service = Service::new(root.path()).unwrap();
+    call(&service, Command::PauseQueue { paused: true }).unwrap();
+    let Reply::JobStarted(id) = call(
+        &service,
+        Command::Operate(Operation::NewFile {
+            path: "/history.txt".into(),
+        }),
+    )
+    .unwrap() else {
+        panic!("job")
+    };
+    assert!(call(&service, Command::ClearJobs).is_err());
+    call(&service, Command::PauseQueue { paused: false }).unwrap();
+    let job = wait_job(&service, id);
+    assert_eq!(job.state, JobState::Done);
+    assert_eq!(job.label, "New file /history.txt");
+    assert!(job.can_undo);
+    call(&service, Command::ClearJobs).unwrap();
+    assert!(matches!(call(&service, Command::Jobs).unwrap(), Reply::Jobs(jobs) if jobs.is_empty()));
+    assert!(root.path().join("history.txt").is_file());
+}

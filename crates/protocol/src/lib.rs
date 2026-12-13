@@ -35,6 +35,8 @@ pub struct Request {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Command {
+    /// Forget completed operation history and its undo metadata; active jobs prevent clearing.
+    ClearJobs,
     /// Compute a checksum with the shared native pipeline.
     Checksum {
         /// File location.
@@ -399,6 +401,15 @@ pub struct TextPreview {
 /// Latest operation status.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Job {
+    /// User-facing operation summary, without credentials.
+    #[serde(default)]
+    pub label: String,
+    /// Position in the native drive queue (zero before scheduling).
+    #[serde(default)]
+    pub queue_position: u32,
+    /// Number of jobs waiting in the native drive queue.
+    #[serde(default)]
+    pub queue_length: u32,
     /// Correlation handle.
     pub id: u64,
     /// Lifecycle state.

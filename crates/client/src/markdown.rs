@@ -9,14 +9,17 @@ use std::{cell::Cell, collections::BTreeMap, sync::Arc};
 struct Renderer<'a> {
     next: Cell<usize>,
     images: &'a BTreeMap<String, Arc<gpui::Image>>,
+    select: &'a arke_ui::text_select::TextSelect,
 }
 pub(crate) fn document(
     doc: &arke_types::markdown::Doc,
     images: &BTreeMap<String, Arc<gpui::Image>>,
+    select: &arke_ui::text_select::TextSelect,
 ) -> gpui::AnyElement {
     let renderer = Renderer {
         next: Cell::new(0),
         images,
+        select,
     };
     div()
         .flex()
@@ -57,7 +60,15 @@ impl Renderer<'_> {
                 },
             )
         });
-        let styled = StyledText::new(SharedString::from(text.text.clone())).with_highlights(marks);
+        let content = SharedString::from(text.text.clone());
+        let piece = self.select.piece(&content);
+        let styled = StyledText::new(content.clone()).with_highlights(
+            arke_ui::text_select::select_highlights(
+                marks.collect(),
+                self.select.range_in(piece, &content),
+            ),
+        );
+        let probe = self.select.probe(piece, content, styled.layout().clone());
         let id = self.next.get();
         self.next.set(id + 1);
         let text =
@@ -72,7 +83,7 @@ impl Renderer<'_> {
                     }
                 }
             });
-        div().child(text).into_any_element()
+        div().relative().child(text).child(probe).into_any_element()
     }
     fn block(&self, block: &Block) -> gpui::AnyElement {
         match block {
@@ -106,9 +117,12 @@ impl Renderer<'_> {
                 .p_3()
                 .bg(theme::wash())
                 .font_family(theme::mono_font())
-                .child(
-                    StyledText::new(SharedString::from(text.clone())).with_highlights(
-                        marks.iter().map(|(range, token)| {
+                .child(arke_ui::text_select::text_piece(
+                    self.select,
+                    SharedString::from(text.clone()),
+                    marks
+                        .iter()
+                        .map(|(range, token)| {
                             (
                                 range.clone(),
                                 HighlightStyle {
@@ -116,9 +130,9 @@ impl Renderer<'_> {
                                     ..Default::default()
                                 },
                             )
-                        }),
-                    ),
-                )
+                        })
+                        .collect(),
+                ))
                 .into_any_element(),
             Block::List { start, items } => div()
                 .flex()

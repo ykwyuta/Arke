@@ -50,6 +50,33 @@ impl State {
     }
 }
 
+/// Physical drive or network server touched by a local path. Background threads only.
+#[must_use]
+pub fn drive_key(path: &std::path::Path) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::udisks::drive_key(path).unwrap_or_default()
+    }
+    #[cfg(windows)]
+    {
+        let volume = arke_core::watches::volume_key(path).unwrap_or_default();
+        match volume.strip_suffix(':').and_then(|l| l.chars().next()) {
+            Some(letter) if volume.len() == 2 => {
+                crate::windows::eject::physical_device(letter).unwrap_or(volume)
+            }
+            _ => volume
+                .strip_prefix(r"\\")
+                .and_then(|rest| rest.split('\\').next())
+                .map_or_else(|| volume.clone(), |server| format!(r"\\{server}")),
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = path;
+        String::new()
+    }
+}
+
 /// The queue. One per process ([`enter`] and friends); tests make their own.
 #[derive(Default)]
 pub struct Queue {

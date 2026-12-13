@@ -79,6 +79,10 @@ impl Service {
 
     fn execute(&self, command: Command) -> Result<Reply, Failure> {
         match command {
+            Command::ClearJobs => {
+                self.jobs.clear()?;
+                Ok(Reply::Done)
+            }
             Command::PlanCopy {
                 paths,
                 destination,
@@ -130,19 +134,7 @@ impl Service {
                 query,
                 hidden,
             } => self.list(&path, &query, hidden),
-            Command::Stat { path } => {
-                if path.starts_with(PREFIX) {
-                    let entry = self
-                        .connections
-                        .hub()?
-                        .stat(&self.connections.resolve(&path)?)
-                        .map_err(crate::connections::remote_error)?;
-                    return Ok(Reply::Entry(remote_entry(&entry, path)));
-                }
-                let path = self.root.resolve(&path, false).map_err(io_failure)?;
-                let entry = self.root.stat(&path).map_err(io_failure)?;
-                Ok(Reply::Entry(self.entry(&entry, &path)?))
-            }
+            Command::Stat { path } => self.stat(&path),
             Command::Thumbnail { path } => self.thumbnail(path),
             Command::Preview { path } => self.preview(&path, 0),
             Command::PreviewSheet { path, index } => self.preview(&path, index),
@@ -193,7 +185,7 @@ impl Service {
     }
 
     fn capabilities() -> Reply {
-        Reply::Capabilities(Capabilities {
+        let mut capabilities = Capabilities {
             protocol: VERSION,
             os: std::env::consts::OS.into(),
             features: [
@@ -228,7 +220,28 @@ impl Service {
             ]
             .map(String::from)
             .into(),
-        })
+        };
+        #[cfg(windows)]
+        capabilities.features.push("pdf_preview".into());
+        #[cfg(target_os = "linux")]
+        if arke_platform::linux::pdf::can_render() {
+            capabilities.features.push("pdf_preview".into());
+        }
+        Reply::Capabilities(capabilities)
+    }
+
+    fn stat(&self, path: &str) -> Result<Reply, Failure> {
+        if path.starts_with(PREFIX) {
+            let entry = self
+                .connections
+                .hub()?
+                .stat(&self.connections.resolve(path)?)
+                .map_err(crate::connections::remote_error)?;
+            return Ok(Reply::Entry(remote_entry(&entry, path.into())));
+        }
+        let path = self.root.resolve(path, false).map_err(io_failure)?;
+        let entry = self.root.stat(&path).map_err(io_failure)?;
+        Ok(Reply::Entry(self.entry(&entry, &path)?))
     }
 
     fn checksum(&self, path: String) -> Result<Reply, Failure> {

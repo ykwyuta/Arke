@@ -161,24 +161,27 @@ impl Browser {
                 cx.notify();
             }))
     }
+    pub(super) fn grid_columns(&self, window: &Window) -> usize {
+        let width = if self.tabs[self.tab].split {
+            window.bounds().size.width / 2.
+        } else {
+            window.bounds().size.width
+        };
+        if width < px(500.) {
+            2
+        } else if width < px(850.) {
+            3
+        } else {
+            6
+        }
+    }
     pub(super) fn grid_view(
         &self,
         index: usize,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let width = if self.tabs[self.tab].split {
-            window.bounds().size.width / 2.
-        } else {
-            window.bounds().size.width
-        };
-        let columns = if width < px(500.) {
-            2
-        } else if width < px(850.) {
-            3
-        } else {
-            6
-        };
+        let columns = self.grid_columns(window);
         let listing = Rc::clone(&self.tabs[self.tab].panes[index].listing);
         let rows = listing.entries.len().div_ceil(columns);
         let tab = self.tab;
@@ -205,6 +208,7 @@ impl Browser {
                         .collect()
                 }),
             )
+            .track_scroll(&self.tabs[self.tab].panes[index].scroll)
             .h_full(),
         )
     }
