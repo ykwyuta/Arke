@@ -6,18 +6,8 @@
 
 use std::ops::Range;
 
-/// Kind of a highlighted span.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Token {
-    /// Line or block comment.
-    Comment,
-    /// Quoted string or character literal.
-    String,
-    /// Numeric literal.
-    Number,
-    /// Language keyword.
-    Keyword,
-}
+// The rendering token is shared with the native and browser design system.
+pub use arke_types::HighlightToken as Token;
 
 /// Highlighting rules for one language; get one with [`lang_for`].
 pub struct Lang {

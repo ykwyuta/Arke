@@ -1,0 +1,18 @@
+[package]
+name = "arke-protocol"
+description = "Versioned, OS-independent protocol for Arke clients and servers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+arke-types.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

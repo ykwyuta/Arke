@@ -471,6 +471,12 @@ fn is_dir_link(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
+impl arke_types::selection::NamedEntry for Entry {
+    fn selection_name(&self) -> &Arc<str> {
+        &self.name
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

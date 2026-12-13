@@ -106,3 +106,10 @@ Copyright (c) Files Community. Licensed under the MIT License.
 
 No code was copied. They were only read to understand list virtualization and file watching;
 Arke's implementation is independent.
+
+## Noto Sans and Noto Sans Mono (browser client)
+
+The browser client bundles the Regular faces of Noto Sans and Noto Sans Mono from
+https://github.com/notofonts/noto-fonts, licensed under the SIL Open Font License 1.1.
+The copyright notice and full license are in `crates/client/assets/fonts/OFL.txt`.
+These fonts supply the browser GPUI backend, which cannot read operating-system font files.

@@ -1,0 +1,341 @@
+//! The server schedules work; filesystem semantics and undo remain in arke-platform.
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+
+use arke_platform::types::{FileOp, OpOutcome, OpProgress, Undo};
+use arke_protocol::{Failure, Job, JobState, Operation};
+use parking_lot::Mutex;
+
+use crate::root::Root;
+
+struct Record {
+    progress: Arc<OpProgress>,
+    state: Mutex<(JobState, Option<String>, Option<Undo>)>,
+}
+
+type Records = Arc<Mutex<BTreeMap<u64, Arc<Record>>>>;
+
+/// A bounded native operation queue, independent of any client window.
+pub(crate) struct Jobs {
+    records: Records,
+    sender: mpsc::SyncSender<(u64, Operation)>,
+    next: AtomicU64,
+}
+
+impl Jobs {
+    /// Start one mutation worker to prevent jobs racing one another.
+    pub(crate) fn new(root: Arc<Root>) -> io::Result<Self> {
+        let records: Records = Arc::default();
+        let (sender, receiver) = mpsc::sync_channel(32);
+        let worker_records = Arc::clone(&records);
+        std::thread::Builder::new()
+            .name("web-file-operations".into())
+            .spawn(move || {
+                while let Ok((id, operation)) = receiver.recv() {
+                    let Some(record) = worker_records.lock().get(&id).cloned() else {
+                        continue;
+                    };
+                    if record.progress.cancel.load(Ordering::Relaxed) {
+                        record.state.lock().0 = JobState::Cancelled;
+                        continue;
+                    }
+                    record.state.lock().0 = JobState::Running;
+                    let result = execute(&root, &worker_records, &record, operation);
+                    let mut state = record.state.lock();
+                    match result {
+                        Ok((outcome, undo)) => {
+                            state.0 = if matches!(outcome, OpOutcome::Cancelled) {
+                                JobState::Cancelled
+                            } else {
+                                JobState::Done
+                            };
+                            state.2 = undo;
+                        }
+                        Err(error) => {
+                            state.0 = JobState::Failed;
+                            state.1 = Some(error);
+                        }
+                    }
+                }
+            })?;
+        Ok(Self {
+            records,
+            sender,
+            next: AtomicU64::new(1),
+        })
+    }
+
+    /// Queue without waiting for disk I/O.
+    pub(crate) fn submit(&self, operation: Operation) -> Result<u64, Failure> {
+        let mut records = self.records.lock();
+        if records.len() >= 256 {
+            return Err(Failure::new(
+                "limit",
+                "Job history is full; restart the service after completing or undoing operations",
+            ));
+        }
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        records.insert(
+            id,
+            Arc::new(Record {
+                progress: Arc::default(),
+                state: Mutex::new((JobState::Queued, None, None)),
+            }),
+        );
+        if self.sender.try_send((id, operation)).is_err() {
+            records.remove(&id);
+            drop(records);
+            return Err(Failure::new("busy", "Operation queue is full"));
+        }
+        drop(records);
+        Ok(id)
+    }
+
+    /// Snapshot progress without waiting for the native worker.
+    pub(crate) fn snapshot(&self) -> Vec<Job> {
+        self.records
+            .lock()
+            .iter()
+            .map(|(&id, record)| {
+                let state = record.state.lock();
+                Job {
+                    id,
+                    state: state.0,
+                    error: state.1.clone(),
+                    can_undo: state.2.is_some(),
+                    done: record.progress.work_done.load(Ordering::Relaxed),
+                    total: record.progress.work_total.load(Ordering::Relaxed),
+                    bytes: record.progress.bytes.load(Ordering::Relaxed),
+                }
+            })
+            .collect()
+    }
+
+    /// Cancellation is cooperative and preserves the native engine's undo metadata.
+    pub(crate) fn cancel(&self, id: u64) -> Result<(), Failure> {
+        let record = self
+            .records
+            .lock()
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Failure::new("missing", "Job not found"))?;
+        record.progress.cancel.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+fn execute(
+    root: &Root,
+    records: &Records,
+    current: &Record,
+    operation: Operation,
+) -> Result<(OpOutcome, Option<Undo>), String> {
+    let progress = &current.progress;
+    if let Operation::Undo { job } = operation {
+        let record = records.lock().get(&job).cloned().ok_or("Job not found")?;
+        let undo = record
+            .state
+            .lock()
+            .2
+            .take()
+            .ok_or("Operation cannot be undone")?;
+        // Recheck destinations: an external writer may have changed the export since the job.
+        let validate = match &undo {
+            Undo::Remove(paths) => paths.iter().try_for_each(|path| root.check_tree(path)),
+            Undo::PutBack(items) => items.iter().try_for_each(|item| {
+                root.check(&item.parent)?;
+                let target = item.parent.join(&item.name);
+                if target.exists() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "Undo destination exists",
+                    ));
+                }
+                Ok(())
+            }),
+        };
+        if let Err(error) = validate {
+            record.state.lock().2 = Some(undo);
+            return Err(error.to_string());
+        }
+        match undo_native(&undo, progress) {
+            Ok(outcome) => return Ok((outcome, None)),
+            Err(error) => {
+                record.state.lock().2 = Some(undo);
+                return Err(error.to_string());
+            }
+        }
+    }
+    let op = prepare(root, operation).map_err(|error| error.to_string())?;
+    let (result, undo) = run_native(&op, progress);
+    // Even failed native operations can have completed some items. Preserve their undo record.
+    match result {
+        Ok(outcome) => Ok((outcome, undo)),
+        Err(error) => {
+            current.state.lock().2 = undo;
+            Err(error.to_string())
+        }
+    }
+}
+
+fn name(value: &str) -> io::Result<&str> {
+    if value.is_empty() || value == "." || value == ".." || value.contains(['/', '\\', ':', '\0']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a single file name",
+        ));
+    }
+    Ok(value)
+}
+
+fn sources(root: &Root, paths: Vec<String>) -> io::Result<Vec<PathBuf>> {
+    if paths.is_empty() || paths.len() > 1000 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Select 1 to 1000 items",
+        ));
+    }
+    let paths: Vec<_> = paths
+        .iter()
+        .map(|path| root.resolve(path, true))
+        .collect::<io::Result<_>>()?;
+    for (index, path) in paths.iter().enumerate() {
+        root.check_tree(path)?;
+        if paths
+            .iter()
+            .enumerate()
+            .any(|(other_index, other)| index != other_index && path.starts_with(other))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Duplicate or nested sources",
+            ));
+        }
+    }
+    Ok(paths)
+}
+
+fn prepare(root: &Root, operation: Operation) -> io::Result<FileOp> {
+    let moving = matches!(operation, Operation::Move { .. });
+    match operation {
+        Operation::Mkdir { path } => {
+            let target = root.resolve(&path, true)?;
+            absent(&target)?;
+            Ok(FileOp::NewFolder {
+                parent: target
+                    .parent()
+                    .ok_or_else(|| io::Error::other("Missing parent"))?
+                    .into(),
+                name: target
+                    .file_name()
+                    .ok_or_else(|| io::Error::other("Missing name"))?
+                    .to_string_lossy()
+                    .into_owned(),
+            })
+        }
+        Operation::Rename {
+            path,
+            name: new_name,
+        } => {
+            name(&new_name)?;
+            let path = root.resolve(&path, true)?;
+            let target = path.with_file_name(&new_name);
+            root.check(&target)?;
+            absent(&target)?;
+            Ok(FileOp::Rename { path, new_name })
+        }
+        Operation::Copy { paths, destination } | Operation::Move { paths, destination } => {
+            let sources = sources(root, paths)?;
+            let dest = root.resolve(&destination, false)?;
+            if !dest.is_dir() {
+                return Err(io::Error::other("Destination is not a directory"));
+            }
+            for source in &sources {
+                if dest.starts_with(source) {
+                    return Err(io::Error::other("Cannot put a folder inside itself"));
+                }
+                absent(
+                    &dest.join(
+                        source
+                            .file_name()
+                            .ok_or_else(|| io::Error::other("Missing name"))?,
+                    ),
+                )?;
+            }
+            if moving {
+                Ok(FileOp::Move { sources, dest })
+            } else {
+                Ok(FileOp::Copy { sources, dest })
+            }
+        }
+        Operation::Recycle { paths } => Ok(FileOp::Delete {
+            paths: sources(root, paths)?,
+            recycle: true,
+        }),
+        Operation::Undo { .. } => Err(io::Error::other("Undo must use recorded engine metadata")),
+    }
+}
+
+fn absent(path: &Path) -> io::Result<()> {
+    if path.try_exists()? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Destination already exists",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn run_native(
+    op: &FileOp,
+    progress: &Arc<OpProgress>,
+) -> (
+    Result<OpOutcome, arke_platform::error::PlatformError>,
+    Option<Undo>,
+) {
+    use arke_platform::linux::file_ops::{self, Trash, Words};
+    file_ops::run(
+        op,
+        progress,
+        &Trash,
+        &Words {
+            into_itself: "Cannot put a folder inside itself".into(),
+        },
+    )
+}
+#[cfg(windows)]
+fn run_native(
+    op: &FileOp,
+    progress: &Arc<OpProgress>,
+) -> (
+    Result<OpOutcome, arke_platform::error::PlatformError>,
+    Option<Undo>,
+) {
+    arke_platform::windows::fileops::perform_tracked(op, None, progress)
+}
+#[cfg(target_os = "linux")]
+fn undo_native(
+    undo: &Undo,
+    progress: &Arc<OpProgress>,
+) -> Result<OpOutcome, arke_platform::error::PlatformError> {
+    use arke_platform::linux::file_ops::{self, Trash, Words};
+    file_ops::undo(
+        undo,
+        progress,
+        &Trash,
+        &Words {
+            into_itself: "Cannot put a folder inside itself".into(),
+        },
+    )
+}
+#[cfg(windows)]
+fn undo_native(
+    undo: &Undo,
+    progress: &Arc<OpProgress>,
+) -> Result<OpOutcome, arke_platform::error::PlatformError> {
+    arke_platform::windows::fileops::undo_tracked(undo, None, progress)
+}

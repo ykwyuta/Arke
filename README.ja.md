@@ -198,14 +198,11 @@ Arke は [阮一峰のテック週刊 #420](https://www.ruanyifeng.com/blog/2026
 
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))
 
-## Web インターフェース（このフォーク）
+## Web インターフェース（このフォーク・開発中）
 
-Python 3.11 以降で、指定したフォルダーをブラウザから管理できます。
+Windows／Linux上のRustサーバーと、GPUIを使うRust/WASMクライアントに分離しています。
+認証はCloudflare Access側に任せ、アプリ内のログインはありません。
+既存の検索・ファイル操作エンジンとUIウィジェットを共有します。
 
-```bash
-python3 web/server.py --root /srv/files --host 127.0.0.1 --port 3000
-```
-
-認証は Cloudflare Access 側で設定してください。アプリ内認証はありません。
-タブ・分割表示・検索・プレビュー・アップロード・ダウンロード・ファイル操作に対応します。
-[起動・Cloudflare の設定・デスクトップ版との機能差](web/README.md)を参照してください。
+[ビルド・起動・Cloudflare設定・機能同等性の進捗](web/README.md)を参照してください。
+ネイティブ版の全機能移行はまだ完了していません。

@@ -1,0 +1,1007 @@
+//! GPUI's browser platform, using the same controls, icons and theme as desktop Arke.
+use arke_types::selection::Selection;
+use std::borrow::Cow;
+use std::rc::Rc;
+use std::time::Duration;
+
+use arke_protocol::{Command, Entry, JobState, Listing, Operation, Reply};
+use arke_ui::assets::{Assets, Icon};
+use arke_ui::components::Button;
+use arke_ui::text_input::{self, InputEvent, TextInput};
+use arke_ui::theme;
+use gpui::{
+    Application, AsyncApp, ClickEvent, Entity, FocusHandle, Focusable as _, KeyDownEvent,
+    MouseButton, Subscription, WeakEntity, Window, WindowOptions, div, prelude::*, px, svg,
+    uniform_list,
+};
+use wasm_bindgen::prelude::*;
+
+use crate::{Client, transport::Fetch};
+
+type Remote = Rc<Client<Fetch>>;
+
+struct Navigation {
+    tab: usize,
+    pane: usize,
+    generation: u64,
+    path: String,
+}
+
+struct Pane {
+    listing: Rc<Listing>,
+    selected: Selection<Entry>,
+    history: Vec<String>,
+    position: usize,
+    generation: u64,
+    recursive: bool,
+    path_input: Entity<TextInput>,
+    search_input: Entity<TextInput>,
+}
+
+struct Tab {
+    panes: [Pane; 2],
+    split: bool,
+}
+
+struct UploadPicker {
+    input: web_sys::HtmlInputElement,
+    _handler: Closure<dyn FnMut(web_sys::Event)>,
+}
+impl Drop for UploadPicker {
+    fn drop(&mut self) {
+        self.input.remove();
+    }
+}
+
+struct Browser {
+    remote: Remote,
+    tabs: Vec<Tab>,
+    tab: usize,
+    active: usize,
+    subscriptions: Vec<Subscription>,
+    clipboard: Option<(Vec<String>, bool)>,
+    message: String,
+    preview: Option<String>,
+    jobs: Vec<arke_protocol::Job>,
+    focus: FocusHandle,
+    dark: bool,
+    upload_picker: Option<UploadPicker>,
+}
+
+fn parent(path: &str) -> String {
+    path.rsplit_once('/')
+        .map_or(
+            "/",
+            |(parent, _)| if parent.is_empty() { "/" } else { parent },
+        )
+        .into()
+}
+
+impl Browser {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut browser = Self {
+            remote: Rc::new(Client::new(Fetch)),
+            tabs: vec![],
+            tab: 0,
+            active: 0,
+            subscriptions: vec![],
+            clipboard: None,
+            message: "Connecting…".into(),
+            preview: None,
+            jobs: vec![],
+            focus,
+            dark: false,
+            upload_picker: Self::make_upload_picker(cx),
+        };
+        browser.add_tab(window, cx);
+        browser.poll(cx);
+        browser
+    }
+
+    fn make_upload_picker(cx: &Context<Self>) -> Option<UploadPicker> {
+        let document = web_sys::window()?.document()?;
+        let upload_input: web_sys::HtmlInputElement =
+            document.create_element("input").ok()?.dyn_into().ok()?;
+        upload_input.set_type("file");
+        upload_input.set_multiple(true);
+        upload_input.set_hidden(true);
+        upload_input.set_id("arke-upload");
+        if let Some(body) = document.body() {
+            let _ = body.append_child(&upload_input);
+        }
+        let target = upload_input.clone();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let upload_handler = Closure::new(move |_: web_sys::Event| {
+            if let Some(files) = target.files() {
+                let files = (0..files.length())
+                    .filter_map(|index| files.get(index))
+                    .collect();
+                target.set_value("");
+                let _ = weak.update(&mut async_cx, |this: &mut Self, cx| this.upload(files, cx));
+            }
+        });
+        upload_input.set_onchange(Some(upload_handler.as_ref().unchecked_ref()));
+        Some(UploadPicker {
+            input: upload_input,
+            _handler: upload_handler,
+        })
+    }
+
+    fn add_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.tabs.len();
+        let panes = std::array::from_fn(|pane| {
+            let path_input = cx.new(|cx| {
+                let mut input = TextInput::new("Folder path", cx);
+                input.set_text("/", cx);
+                input
+            });
+            let search_input =
+                cx.new(|cx| TextInput::new("Search with Arke syntax: ext:pdf, size:>1mb…", cx));
+            self.subscriptions.push(cx.subscribe_in(
+                &path_input,
+                window,
+                move |this, input, event, _, cx| {
+                    if matches!(event, InputEvent::Confirm) {
+                        this.tab = tab;
+                        this.active = pane;
+                        let path = input.read(cx).text().to_owned();
+                        this.navigate(path, true, cx);
+                    }
+                },
+            ));
+            self.subscriptions.push(cx.subscribe_in(
+                &search_input,
+                window,
+                move |this, _, event, _, cx| {
+                    if matches!(event, InputEvent::Changed | InputEvent::Confirm) {
+                        this.tab = tab;
+                        this.active = pane;
+                        this.load(tab, pane, cx);
+                    }
+                },
+            ));
+            Pane {
+                listing: Rc::new(Listing {
+                    path: "/".into(),
+                    entries: vec![],
+                }),
+                selected: Selection::default(),
+                history: vec!["/".into()],
+                position: 0,
+                generation: 0,
+                recursive: false,
+                path_input,
+                search_input,
+            }
+        });
+        self.tabs.push(Tab {
+            panes,
+            split: false,
+        });
+        self.tab = tab;
+        self.active = 0;
+        self.load(tab, 0, cx);
+        self.load(tab, 1, cx);
+    }
+
+    fn load(&mut self, tab: usize, pane: usize, cx: &mut Context<Self>) {
+        let state = &mut self.tabs[tab].panes[pane];
+        state.generation += 1;
+        let generation = state.generation;
+        let query = state.search_input.read(cx).text().to_owned();
+        let path = state.listing.path.clone();
+        let recursive = !query.is_empty() && (state.recursive || query.contains("content:"));
+        let command = if recursive {
+            Command::Search {
+                path: path.clone(),
+                query,
+                hidden: false,
+            }
+        } else {
+            Command::List {
+                path: path.clone(),
+                query,
+                hidden: false,
+            }
+        };
+        let remote = Rc::clone(&self.remote);
+        cx.spawn(async move |this, cx| {
+            // Native inputs can emit several changes during IME composition; only send the latest.
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let current = this
+                .update(cx, |this, _| {
+                    this.tabs
+                        .get(tab)
+                        .is_some_and(|tab| tab.panes[pane].generation == generation)
+                })
+                .unwrap_or(false);
+            if !current {
+                return;
+            }
+            let result = remote.execute(command).await;
+            if let Ok(Reply::SearchStarted(search)) = &result {
+                let search = *search;
+                Self::track_search(
+                    remote,
+                    this,
+                    cx,
+                    Navigation {
+                        tab,
+                        pane,
+                        generation,
+                        path,
+                    },
+                    search,
+                )
+                .await;
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                let Some(state) = this.tabs.get_mut(tab).map(|tab| &mut tab.panes[pane]) else {
+                    return;
+                };
+                if state.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(Reply::Listing(listing)) => {
+                        state.selected.retain_visible(&listing.entries);
+                        state.listing = Rc::new(listing);
+                        this.message = format!("{} items", state.listing.entries.len());
+                    }
+                    Ok(_) => this.message = "Unexpected service response".into(),
+                    Err(error) => this.message = error.message,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    async fn track_search(
+        remote: Remote,
+        this: WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        navigation: Navigation,
+        search: u64,
+    ) {
+        let Navigation {
+            tab,
+            pane,
+            generation,
+            path,
+        } = navigation;
+        loop {
+            let result = remote.execute(Command::SearchStatus { search }).await;
+            let mut finished = false;
+            let current = this
+                .update(cx, |this, cx| {
+                    let Some(state) = this.tabs.get_mut(tab).map(|tab| &mut tab.panes[pane]) else {
+                        return false;
+                    };
+                    if state.generation != generation {
+                        return false;
+                    }
+                    match result {
+                        Ok(Reply::Search(snapshot)) => {
+                            finished = !snapshot.searching;
+                            state.selected.retain_visible(&snapshot.entries);
+                            state.listing = Rc::new(Listing {
+                                path: path.clone(),
+                                entries: snapshot.entries,
+                            });
+                            this.message = format!(
+                                "{} matches · {} scanned{}",
+                                snapshot.matched,
+                                snapshot.scanned,
+                                if snapshot.truncated {
+                                    " · scan limit reached"
+                                } else {
+                                    ""
+                                }
+                            );
+                        }
+                        Err(error) => {
+                            this.message = error.message;
+                            finished = true;
+                        }
+                        _ => {
+                            finished = true;
+                        }
+                    }
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !current || finished {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+        }
+        let _ = remote.execute(Command::CancelSearch { search }).await;
+    }
+
+    fn navigate(&mut self, path: String, remember: bool, cx: &mut Context<Self>) {
+        let pane = &mut self.tabs[self.tab].panes[self.active];
+        Rc::make_mut(&mut pane.listing).path.clone_from(&path);
+        Rc::make_mut(&mut pane.listing).entries.clear();
+        pane.selected.clear();
+        pane.search_input
+            .update(cx, |input, cx| input.set_text("", cx));
+        pane.path_input
+            .update(cx, |input, cx| input.set_text(path.clone(), cx));
+        if remember {
+            pane.history.truncate(pane.position + 1);
+            pane.history.push(path);
+            pane.position += 1;
+        }
+        self.load(self.tab, self.active, cx);
+        cx.notify();
+    }
+
+    fn history(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let pane = &mut self.tabs[self.tab].panes[self.active];
+        let next = pane
+            .position
+            .saturating_add_signed(delta)
+            .min(pane.history.len() - 1);
+        pane.position = next;
+        let path = pane.history[next].clone();
+        self.navigate(path, false, cx);
+    }
+
+    fn selected(&self) -> Vec<String> {
+        let pane = &self.tabs[self.tab].panes[self.active];
+        pane.listing
+            .entries
+            .iter()
+            .filter(|entry| pane.selected.contains(&entry.name))
+            .map(|entry| entry.path.clone())
+            .collect()
+    }
+
+    fn operate(&mut self, operation: Operation, cx: &mut Context<Self>) {
+        let remote = Rc::clone(&self.remote);
+        cx.spawn(async move |this, cx| {
+            let result = remote.execute(Command::Operate(operation)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.message = match result {
+                    Ok(Reply::JobStarted(id)) => format!("Queued operation {id}"),
+                    Ok(_) => "Unexpected service response".into(),
+                    Err(error) => error.message,
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn poll(&self, cx: &mut Context<Self>) {
+        let remote = Rc::clone(&self.remote);
+        cx.spawn(async move |this, cx| {
+            loop {
+                let result = remote.execute(Command::Jobs).await;
+                if this
+                    .update(cx, |this, cx| {
+                        if let Ok(Reply::Jobs(jobs)) = result {
+                            let changed = jobs.len() != this.jobs.len()
+                                || jobs.iter().zip(&this.jobs).any(|(a, b)| a.state != b.state);
+                            if changed {
+                                for tab in 0..this.tabs.len() {
+                                    this.load(tab, 0, cx);
+                                    this.load(tab, 1, cx);
+                                }
+                            }
+                            this.jobs = jobs;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(700))
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    fn open(&mut self, item: Entry, cx: &mut Context<Self>) {
+        if item.directory {
+            self.navigate(item.path, true, cx);
+            return;
+        }
+        let remote = Rc::clone(&self.remote);
+        cx.spawn(async move |this, cx| {
+            let result = remote.execute(Command::Preview { path: item.path }).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Reply::Preview(preview)) => this.preview = Some(preview.text),
+                    Err(error) => this.message = error.message,
+                    _ => (),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn upload(&mut self, files: Vec<web_sys::File>, cx: &mut Context<Self>) {
+        let folder = self.tabs[self.tab].panes[self.active].listing.path.clone();
+        let tab = self.tab;
+        let pane = self.active;
+        cx.spawn(async move |this, cx| {
+            for file in files {
+                let name = file.name();
+                let _ = this.update(cx, |this, cx| {
+                    this.message = format!("Uploading {name}…");
+                    cx.notify();
+                });
+                if let Err(error) = crate::transport::upload(file, &folder).await {
+                    let _ = this.update(cx, |this, cx| {
+                        this.message = error.message;
+                        cx.notify();
+                    });
+                    return;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.load(tab, pane, cx);
+                this.message = "Upload complete".into();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn download(&self) {
+        if let Some(window) = web_sys::window() {
+            for path in self.selected() {
+                if let Some(encoded) = js_sys::encode_uri_component(&path).as_string() {
+                    let _ = window
+                        .open_with_url_and_target(&format!("/api/file?path={encoded}"), "_blank");
+                }
+            }
+        }
+    }
+
+    fn prompt(&mut self, action: &str, cx: &mut Context<Self>) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let pane = &self.tabs[self.tab].panes[self.active];
+        let selected = self.selected();
+        let old = selected
+            .first()
+            .map_or("", |p| p.rsplit('/').next().unwrap_or(""));
+        let label = if action == "mkdir" {
+            "New folder name"
+        } else {
+            "New name"
+        };
+        let Ok(Some(name)) = window
+            .prompt_with_message_and_default(label, if action == "rename" { old } else { "" })
+        else {
+            return;
+        };
+        if name.is_empty() {
+            return;
+        }
+        let operation = if action == "mkdir" {
+            Operation::Mkdir {
+                path: format!("{}/{}", pane.listing.path.trim_end_matches('/'), name),
+            }
+        } else if let Some(path) = selected.first() {
+            Operation::Rename {
+                path: path.clone(),
+                name,
+            }
+        } else {
+            return;
+        };
+        self.operate(operation, cx);
+    }
+
+    fn row_view(
+        &self,
+        tab: usize,
+        index: usize,
+        row: usize,
+        item: &Entry,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let item = item.clone();
+        let open_item = item.clone();
+
+        let chosen = self.tabs[tab].panes[index].selected.contains(&item.name);
+        div()
+            .id(("file", row))
+            .w_full()
+            .flex()
+            .items_center()
+            .h_9()
+            .px_4()
+            .gap_3()
+            .cursor_pointer()
+            .when(chosen, |row| row.bg(theme::selection()))
+            .hover(|row| row.bg(theme::wash()))
+            .child(
+                svg()
+                    .path(if item.directory {
+                        Icon::FolderFront.path()
+                    } else {
+                        Icon::PageLine.path()
+                    })
+                    .size_5()
+                    .text_color(theme::text_muted()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(item.name.to_string()),
+            )
+            .child(
+                div()
+                    .w_24()
+                    .text_color(theme::text_muted())
+                    .child(if item.directory {
+                        "—".into()
+                    } else {
+                        format!("{} B", item.size)
+                    }),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                window.focus(&this.focus, cx);
+                this.active = index;
+                if event.click_count() == 2 {
+                    this.open(open_item.clone(), cx);
+                    return;
+                }
+                let pane = &mut this.tabs[tab].panes[index];
+                let entries = &pane.listing.entries;
+                let modifiers = event.modifiers();
+                if modifiers.shift {
+                    pane.selected
+                        .extend_to(entries, row, modifiers.control || modifiers.platform);
+                } else if modifiers.control || modifiers.platform {
+                    pane.selected.toggle(entries, row);
+                } else {
+                    pane.selected.select_only(entries, row);
+                }
+                cx.notify();
+            }))
+    }
+
+    fn pane_view(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let pane = &self.tabs[self.tab].panes[index];
+        let listing = Rc::clone(&pane.listing);
+        let tab = self.tab;
+        div()
+            .id(("pane", index))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .border_l_1()
+            .border_color(theme::line())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.active = index;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .p_2()
+                    .child(Button::new(("back", index), "←").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.active = index;
+                            this.history(-1, cx);
+                        },
+                    )))
+                    .child(Button::new(("forward", index), "→").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.active = index;
+                            this.history(1, cx);
+                        },
+                    )))
+                    .child(Button::new(("up", index), "↑").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.active = index;
+                            let path = parent(&this.tabs[this.tab].panes[index].listing.path);
+                            this.navigate(path, true, cx);
+                        },
+                    )))
+                    .child(div().flex_1().child(pane.path_input.clone()))
+                    .child(Button::new(("refresh", index), "↻").on_click(
+                        cx.listener(move |this, _, _, cx| this.load(this.tab, index, cx)),
+                    )),
+            )
+            .child(div().px_3().pb_2().child(pane.search_input.clone()))
+            .child(
+                div()
+                    .flex()
+                    .px_4()
+                    .py_2()
+                    .text_color(theme::text_muted())
+                    .child(div().flex_1().child("Name"))
+                    .child(div().w_24().child("Size")),
+            )
+            .child(
+                uniform_list(
+                    ("files", index),
+                    listing.entries.len(),
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .map(|row| this.row_view(tab, index, row, &listing.entries[row], cx))
+                            .collect()
+                    }),
+                )
+                .flex_1(),
+            )
+    }
+    fn copy(&mut self, moving: bool, cx: &mut Context<Self>) {
+        self.clipboard = Some((self.selected(), moving));
+        cx.notify();
+    }
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some((paths, moving)) = self.clipboard.clone() {
+            let destination = self.tabs[self.tab].panes[self.active].listing.path.clone();
+            self.operate(
+                if moving {
+                    Operation::Move { paths, destination }
+                } else {
+                    Operation::Copy { paths, destination }
+                },
+                cx,
+            );
+        }
+    }
+    fn recycle(&mut self, cx: &mut Context<Self>) {
+        if !self.selected().is_empty()
+            && web_sys::window().and_then(|window| {
+                window
+                    .confirm_with_message("Move selected items to the server's recycle bin?")
+                    .ok()
+            }) == Some(true)
+        {
+            self.operate(
+                Operation::Recycle {
+                    paths: self.selected(),
+                },
+                cx,
+            );
+        }
+    }
+    fn preview_selected(&mut self, cx: &mut Context<Self>) {
+        let pane = &self.tabs[self.tab].panes[self.active];
+        if let Some(item) = pane
+            .listing
+            .entries
+            .iter()
+            .find(|item| pane.selected.contains(&item.name))
+            .cloned()
+        {
+            self.open(item, cx);
+        }
+    }
+    fn file_tools(&self, cx: &mut Context<Self>) -> Vec<Button> {
+        let count = self.tabs[self.tab].panes[self.active].selected.len();
+        vec![
+            Button::new("mkdir", "New folder")
+                .icon(Icon::FolderPlus)
+                .on_click(cx.listener(|this, _, _, cx| this.prompt("mkdir", cx))),
+            Button::new("upload", "Upload")
+                .disabled(self.upload_picker.is_none())
+                .on_click(cx.listener(|this, _, _, _| {
+                    if let Some(picker) = &this.upload_picker {
+                        picker.input.click();
+                    }
+                })),
+            Button::new("download", "Download")
+                .disabled(count == 0)
+                .on_click(cx.listener(|this, _, _, _| this.download())),
+            Button::new("copy", "Copy")
+                .disabled(count == 0)
+                .on_click(cx.listener(|this, _, _, cx| this.copy(false, cx))),
+            Button::new("cut", "Cut")
+                .disabled(count == 0)
+                .on_click(cx.listener(|this, _, _, cx| this.copy(true, cx))),
+            Button::new("paste", "Paste")
+                .disabled(self.clipboard.is_none())
+                .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
+            Button::new("rename", "Rename")
+                .disabled(count != 1)
+                .on_click(cx.listener(|this, _, _, cx| this.prompt("rename", cx))),
+            Button::new("recycle", "Recycle")
+                .disabled(count == 0)
+                .on_click(cx.listener(|this, _, _, cx| this.recycle(cx))),
+            Button::new("preview", "Quick Look")
+                .disabled(count != 1)
+                .on_click(cx.listener(|this, _, _, cx| this.preview_selected(cx))),
+        ]
+    }
+    fn view_tools(&self, cx: &mut Context<Self>) -> Vec<Button> {
+        vec![
+            Button::new(
+                "recursive",
+                if self.tabs[self.tab].panes[self.active].recursive {
+                    "Search: subfolders"
+                } else {
+                    "Search: this folder"
+                },
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                let pane = &mut this.tabs[this.tab].panes[this.active];
+                pane.recursive = !pane.recursive;
+                this.load(this.tab, this.active, cx);
+                cx.notify();
+            })),
+            Button::new("split", "Split").on_click(cx.listener(|this, _, _, cx| {
+                this.tabs[this.tab].split = !this.tabs[this.tab].split;
+                this.active = 0;
+                cx.notify();
+            })),
+            Button::new("theme", "Theme").on_click(cx.listener(|this, _, _, cx| {
+                this.dark = !this.dark;
+                theme::set_dark(this.dark);
+                cx.notify();
+            })),
+        ]
+    }
+    fn job_views(&self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+        self.jobs
+            .iter()
+            .rev()
+            .take(4)
+            .map(|job| {
+                let id = job.id;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_1()
+                    .child(format!(
+                        "#{id} {:?} · {} / {} · {}",
+                        job.state,
+                        job.done,
+                        job.total,
+                        job.error.as_deref().unwrap_or("")
+                    ))
+                    .when(job.can_undo, |row| {
+                        row.child(Button::new(("undo", id), "Undo").on_click(cx.listener(
+                            move |this, _, _, cx| this.operate(Operation::Undo { job: id }, cx),
+                        )))
+                    })
+                    .when(
+                        matches!(job.state, JobState::Queued | JobState::Running),
+                        |row| {
+                            row.child(Button::new(("cancel", id), "Cancel").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let remote = Rc::clone(&this.remote);
+                                    cx.spawn(async move |_, _| {
+                                        let _ =
+                                            remote.execute(Command::CancelJob { job: id }).await;
+                                    })
+                                    .detach();
+                                },
+                            )))
+                        },
+                    )
+            })
+            .collect()
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = &self.tabs[self.tab].panes[self.active];
+        if pane.path_input.read(cx).focus_handle(cx).is_focused(window)
+            || pane
+                .search_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        let control = modifiers.control || modifiers.platform;
+        match (control, key) {
+            (true, "a") => {
+                let pane = &mut self.tabs[self.tab].panes[self.active];
+                pane.selected.select_all(&pane.listing.entries);
+                cx.notify();
+            }
+            (true, "c") => self.copy(false, cx),
+            (true, "x") => self.copy(true, cx),
+            (true, "v") => self.paste(cx),
+            (false, "space" | "enter") => self.preview_selected(cx),
+            (false, "f2") => self.prompt("rename", cx),
+            (false, "delete" | "backspace") if !modifiers.alt => self.recycle(cx),
+            (false, "escape") => {
+                self.preview = None;
+                cx.notify();
+            }
+            (false, "up" | "down") => {
+                let pane = &mut self.tabs[self.tab].panes[self.active];
+                let entries = &pane.listing.entries;
+                if entries.is_empty() {
+                    return;
+                }
+                let index = pane
+                    .selected
+                    .cursor_index(entries, None)
+                    .map_or(0, |index| {
+                        if key == "up" {
+                            index.saturating_sub(1)
+                        } else {
+                            (index + 1).min(entries.len() - 1)
+                        }
+                    });
+                if modifiers.shift {
+                    pane.selected.extend_to(entries, index, false);
+                } else {
+                    pane.selected.select_only(entries, index);
+                }
+                cx.notify();
+            }
+            _ => return,
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+}
+
+impl Render for Browser {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, tab)| {
+                Button::new(("tab", i), tab.panes[0].listing.path.clone()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.tab = i;
+                        this.active = 0;
+                        cx.notify();
+                    },
+                ))
+            })
+            .collect();
+        let split = self.tabs[self.tab].split;
+        let mut content = div()
+            .flex()
+            .when(window.bounds().size.width < px(800.), |view| {
+                view.flex_col()
+            })
+            .size_full()
+            .min_h_0()
+            .child(self.pane_view(0, cx));
+        if split {
+            content = content.child(self.pane_view(1, cx));
+        }
+        let toolbar = div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .p_2()
+            .border_b_1()
+            .border_color(theme::line())
+            .children(self.file_tools(cx))
+            .children(self.view_tools(cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme::paper())
+            .text_color(theme::text())
+            .text_size(px(14.))
+            .font_family(theme::default_ui_font())
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .p_3()
+                    .gap_3()
+                    .child("Arke")
+                    .child(Button::new("source", "Source").on_click(|_, _, _| {
+                        if let Some(window) = web_sys::window() {
+                            let source = option_env!("ARKE_WEB_SOURCE_URL").unwrap_or(
+                                "https://github.com/ykwyuta/Arke/tree/feat/web-interface",
+                            );
+                            let _ = window.open_with_url_and_target(source, "_blank");
+                        }
+                    }))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("new-tab", "+ Tab")
+                            .on_click(cx.listener(|this, _, window, cx| this.add_tab(window, cx))),
+                    ),
+            )
+            .child(div().flex().gap_1().px_2().children(tabs))
+            .child(toolbar)
+            .child(content)
+            .when_some(self.preview.clone(), |view, text| {
+                view.child(
+                    div()
+                        .id("preview")
+                        .flex()
+                        .flex_col()
+                        .h(px(280.))
+                        .overflow_y_scroll()
+                        .p_4()
+                        .border_t_1()
+                        .border_color(theme::line())
+                        .child(
+                            Button::new("close-preview", "Close preview").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.preview = None;
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(text),
+                )
+            })
+            .child(
+                div()
+                    .px_4()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(theme::line())
+                    .child(self.message.clone()),
+            )
+            .children(self.job_views(cx))
+    }
+}
+
+/// Start GPUI on its browser backend; JavaScript only loads the generated WASM module.
+#[wasm_bindgen(start)]
+pub fn start() {
+    console_error_panic_hook::set_once();
+    let platform = Rc::new(gpui_web::WebPlatform::new_with_backend_and_font_fallback(
+        false,
+        gpui_web::WebBackendPreference::Auto,
+        gpui_web::CanvasFontFallback::EmojiAndCjk,
+    ));
+    Application::with_platform(platform)
+        .with_assets(Assets)
+        .run(|cx| {
+            if let Err(error) = cx.text_system().add_fonts(vec![
+                Cow::Borrowed(include_bytes!("../assets/fonts/NotoSans-Regular.ttf")),
+                Cow::Borrowed(include_bytes!("../assets/fonts/NotoSansMono-Regular.ttf")),
+            ]) {
+                web_sys::console::error_1(&JsValue::from_str(&error.to_string()));
+                return;
+            }
+            theme::set_system_fonts(Some("Noto Sans"), Some("Noto Sans Mono"));
+            text_input::bind_keys(cx);
+            let options = WindowOptions {
+                titlebar: None,
+                ..Default::default()
+            };
+            if let Err(error) =
+                cx.open_window(options, |window, cx| cx.new(|cx| Browser::new(window, cx)))
+            {
+                web_sys::console::error_1(&JsValue::from_str(&error.to_string()));
+            }
+        });
+}

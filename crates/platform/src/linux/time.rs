@@ -43,6 +43,18 @@ pub fn local_time(unix_secs: i64) -> Option<LocalTime> {
     })
 }
 
+/// The current host time and offset, shared by desktop and remote queries.
+pub fn clock() -> arke_core::index_query::Clock {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let utc_offset = local_time(now).map_or(0, |t| t.utc_offset);
+    arke_core::index_query::Clock {
+        now,
+        utc_offset: i64::from(utc_offset),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::local_time;

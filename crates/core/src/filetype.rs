@@ -16,42 +16,8 @@ use parking_lot::Mutex;
 use crate::entry::{Entry, EntryKind};
 use crate::fs::Fs;
 
-/// Coarse file category for icons, thumbnails and the type column.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FileKind {
-    /// Folder, or link to a folder.
-    Folder,
-    /// Raster or vector image, including camera RAW and PSD.
-    Image,
-    /// Video container.
-    Video,
-    /// Audio file.
-    Audio,
-    /// Compressed archive (not all are extractable; see [`crate::archive`]).
-    Archive,
-    /// Source code, markup or config file.
-    Code,
-    /// Plain or lightly formatted text.
-    Text,
-    /// PDF document.
-    Pdf,
-    /// Word processor document.
-    Document,
-    /// Spreadsheet.
-    Spreadsheet,
-    /// Slide deck.
-    Presentation,
-    /// Program, installer or library.
-    Executable,
-    /// `.lnk` or `.url` shortcut.
-    Shortcut,
-    /// Font file.
-    Font,
-    /// Disk or virtual drive image.
-    DiskImage,
-    /// Unknown extension.
-    Other,
-}
+// Shared with GPUI on desktop and in the browser.
+pub use arke_types::FileKind;
 
 /// Category of an entry: [`FileKind::Folder`] for folder-like entries, else by extension.
 pub fn file_kind(entry: &Entry) -> FileKind {

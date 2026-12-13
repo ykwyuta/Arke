@@ -22,9 +22,7 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
-use windows::Win32::System::Time::{
-    FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
-};
+use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_NetHood,
     FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos, KF_FLAG_DONT_VERIFY,
@@ -2289,40 +2287,9 @@ fn unix_filetime(time: SystemTime) -> Option<u64> {
     arke_core::time::filetime_from_system_time(time)
 }
 
-/// Current time and UTC offset, for date filters like `dm:today` in global search.
+/// Current time and UTC offset, shared with the native service.
 pub(crate) fn clock() -> arke_core::index_query::Clock {
-    let now = SystemTime::now();
-    let secs = now
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-    arke_core::index_query::Clock {
-        now: secs,
-        utc_offset: utc_offset(now).unwrap_or(0),
-    }
-}
-
-/// Local offset from UTC in seconds, including DST.
-fn utc_offset(now: SystemTime) -> Option<i64> {
-    let ticks = unix_filetime(now)?;
-    let ft = FILETIME {
-        dwLowDateTime: ticks as u32,
-        dwHighDateTime: (ticks >> 32) as u32,
-    };
-    let mut utc = SYSTEMTIME::default();
-    let mut local = SYSTEMTIME::default();
-    let mut local_ft = FILETIME::default();
-    // SAFETY: pure conversion on valid locals.
-    unsafe { FileTimeToSystemTime(&raw const ft, &raw mut utc) }.ok()?;
-    // SAFETY: as above. Time zone data is cached by the system; no I/O.
-    unsafe { SystemTimeToTzSpecificLocalTime(None, &raw const utc, &raw mut local) }.ok()?;
-    // SAFETY: pure conversion on valid locals.
-    unsafe { SystemTimeToFileTime(&raw const local, &raw mut local_ft) }.ok()?;
-    let local_ticks =
-        (u64::from(local_ft.dwHighDateTime) << 32) | u64::from(local_ft.dwLowDateTime);
-    // 100 ns to seconds. Local time loses sub-ms precision, so round to whole minutes.
-    let diff = (i128::from(local_ticks) - i128::from(ticks)) / 10_000_000;
-    let minutes = (diff as f64 / 60.0).round() as i64;
-    Some(minutes * 60)
+    arke_platform::windows::time::clock()
 }
 
 fn format_local_time(time: SystemTime) -> Option<String> {

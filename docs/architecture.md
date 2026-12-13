@@ -8,22 +8,26 @@ it that way. [CONTRIBUTING.md](../CONTRIBUTING.md) has the ground rules for the 
 
 | Crate | What it holds | Depends on |
 | --- | --- | --- |
-| `arke-formats` | File formats Arke reads: Office Open XML, Markdown, EXIF, text encodings, highlighting, design files' thumbnails | nothing of Arke |
+| `arke-types` | Portable file categories, highlight tokens and shared selection | nothing of Arke |
+| `arke-protocol` | Versioned service requests, responses and DTOs | types |
+| `arke-formats` | File formats Arke reads: Office Open XML, Markdown, EXIF, text encodings, highlighting, design files' thumbnails | types |
 | `arke-notes` | The changeset format and the changelogs (app and xtask) | nothing of Arke |
-| `arke-core` | The directory model, sorting, filtering, the index, archives, `wide()` | formats |
+| `arke-core` | The directory model, sorting, filtering, the index, archives, `wide()` | formats, types |
 | `arke-remote` | SFTP, WebDAV and phones behind the `Fs` trait | core |
-| `arke-ui` | The design system and GPUI widgets: theme, icons, motion, text input, popups | core |
+| `arke-ui` | The design system and GPUI widgets: theme, icons, motion, text input, popups | types |
 | `arke-platform` | What the app asks of the operating system, behind neutral types | core, remote |
 | `arke-indexd` | The optional search service (Windows: the NTFS MFT and USN journal; Linux: fanotify and a journal of its own) | core |
 | `arke-video` | What Arke and its video host share: the protocol, the host's loop, and on Linux the frames' shared memory and the socket that hands it over | nothing of Arke |
 | `arke-app` | The app: windows, tabs, panes, settings, and the glue to the platform layer | all of the above |
+| `arke-server` | Native HTTP service for Windows and Linux | core, formats, platform, protocol |
+| `arke-client` | Rust/WASM GPUI client and typed service transport | protocol, types, ui |
 | `arke-video-host` | `arke-video-host`, Linux's video host: plays Quick Look's videos with GStreamer, and reads videos' details and thumbnails where the desktop has no tool for them | video |
 
 `arke-app` is a library (`arke_app`); `arke.exe` is a `main.rs` that calls `arke_app::run`, so
 tests and benchmarks use the same code.
 
 Dependencies only point down the table. Nothing depends on `arke-app`, and only `arke-app` and
-`arke-ui` depend on GPUI. Cargo enforces both: a crate can't name what it doesn't depend on.
+`arke-ui` and `arke-client` depend on GPUI. Cargo enforces both: a crate can't name what it doesn't depend on.
 `arke-video-host` is a program of its own, installed beside `arke` on Linux: the only one that
 links GStreamer, so `arke` starts where GStreamer isn't installed (`crates/app/src/video_host.rs`).
 
@@ -122,3 +126,22 @@ it can't be used; the others take `wash` under the pointer and `wash_strong` whi
   Linux, so Windows-only code can't slip into shared code unnoticed. The app builds there on the
   platform layer's stand-ins (`platform/unported.rs`), which answer "unsupported"; its build
   script stops on other systems unless `ARKE_UNPORTED=1` is set.
+
+## Native service and browser client (fork)
+
+The browser port separates native execution from presentation. `arke-server` calls the existing
+`arke-core` and `arke-platform` engines on Windows and Linux. `arke-client` builds to WASM and
+uses the pinned GPUI web platform with `arke-ui`. `arke-protocol` contains the versioned requests,
+replies and portable DTOs; neither it nor `arke-types` depends on GPUI, a native engine or an OS.
+`arke-types::FileKind` remains available through the original `arke-core::filetype` import.
+The UI's native dependency was replaced by `arke-types` and portable highlighting tokens (also re-exported through their original import).
+
+Browser code never calls a host filesystem or an OS API directly. The server resolves portable
+paths within an explicit export, runs blocking engine calls away from the HTTP runtime, owns
+operation/search lifetimes and returns capabilities for services actually connected. Generated
+wasm-bindgen JS and the small bootstrap are the only JavaScript; application logic is Rust.
+
+The current browser workspace shares the controls rather than the complete native explorer
+views. This is an intermediate migration boundary, not a second implementation to keep in
+sync indefinitely. The remaining extraction and parity acceptance matrix is in `web/README.md`.
+The desktop executable remains a local client of its existing services during this migration.
