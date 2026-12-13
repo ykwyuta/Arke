@@ -34,8 +34,8 @@ jobs:
       - run: cargo test --locked --profile web-dev -p arke-formats --lib raw::tests
       - run: cargo test --locked --profile web-dev -p arke-formats --lib markdown::tests
       - run: cargo test --locked --profile web-dev -p arke-core --lib checksum::tests
-      - run: cargo test --locked --profile web-dev -p arke-platform -p arke-server --lib conflicts::
-      - run: cargo test --locked --profile web-dev -p arke-platform -p arke-server --lib queue::
+      - run: "cargo test --locked --profile web-dev -p arke-platform -p arke-server --lib conflicts::"
+      - run: "cargo test --locked --profile web-dev -p arke-platform -p arke-server --lib queue::"
       - if: runner.os == 'Windows'
         run: cargo check --locked --profile web-dev -p arke-app --all-targets
   wasm:
