@@ -416,6 +416,21 @@ impl SftpConn {
         self.sftp.create(path).await.map_err(sftp_error)
     }
 
+    /// Creates a new file atomically, refusing any existing entry.
+    pub(crate) async fn create_new(
+        &self,
+        path: &str,
+    ) -> RemoteResult<russh_sftp::client::fs::File> {
+        use russh_sftp::protocol::OpenFlags;
+        self.sftp
+            .open_with_flags(
+                path,
+                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE,
+            )
+            .await
+            .map_err(sftp_error)
+    }
+
     /// Up to `len` bytes from the start.
     pub(crate) async fn read_head(&self, path: &str, len: u64) -> RemoteResult<Vec<u8>> {
         let file = self.open(path).await?;

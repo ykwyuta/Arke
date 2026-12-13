@@ -27,7 +27,10 @@ pub(crate) struct Jobs {
 
 impl Jobs {
     /// Start one mutation worker to prevent jobs racing one another.
-    pub(crate) fn new(root: Arc<Root>) -> io::Result<Self> {
+    pub(crate) fn new(
+        root: Arc<Root>,
+        connections: Arc<crate::connections::Connections>,
+    ) -> io::Result<Self> {
         let records: Records = Arc::default();
         let (sender, receiver) = mpsc::sync_channel(32);
         let worker_records = Arc::clone(&records);
@@ -43,7 +46,12 @@ impl Jobs {
                         continue;
                     }
                     record.state.lock().0 = JobState::Running;
-                    let result = execute(&root, &worker_records, &record, operation);
+                    let result = if crate::remote_ops::needed(&operation) {
+                        crate::remote_ops::execute(&root, &connections, operation, &record.progress)
+                            .map(|outcome| (outcome, None))
+                    } else {
+                        execute(&root, &worker_records, &record, operation)
+                    };
                     let mut state = record.state.lock();
                     match result {
                         Ok((outcome, undo)) => {
@@ -315,6 +323,10 @@ fn run_native(
     Result<OpOutcome, arke_platform::error::PlatformError>,
     Option<Undo>,
 ) {
+    let _com = match arke_platform::windows::fileops::Com::init() {
+        Ok(com) => com,
+        Err(error) => return (Err(error), None),
+    };
     arke_platform::windows::fileops::perform_tracked(op, None, progress)
 }
 #[cfg(target_os = "linux")]

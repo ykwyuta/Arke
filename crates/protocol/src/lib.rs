@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 /// Protocol version. Incompatible clients fail before an operation can execute.
 pub const VERSION: u32 = 1;
 
+mod connections;
+mod preview;
+pub use connections::*;
+pub use preview::*;
+
 /// A request with a caller-owned correlation id.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {
@@ -64,6 +69,15 @@ pub enum Command {
         /// Export-relative file path.
         path: String,
     },
+    /// Select a workbook sheet in the native preview parser.
+    PreviewSheet {
+        /// File path.
+        path: String,
+        /// Zero-based visible sheet index.
+        index: usize,
+    },
+    /// Manage a saved SFTP or WebDAV connection.
+    Remote(RemoteCommand),
     /// Queue an OS operation. Conflicts are never silently overwritten.
     Operate(Operation),
     /// Read the current job state and progress.
@@ -144,6 +158,16 @@ pub enum Reply {
     Search(SearchSnapshot),
     /// Decoded text preview.
     Preview(TextPreview),
+    /// A structured Office document, workbook or presentation.
+    Office(OfficePreview),
+    /// A decoded and correctly oriented photo or camera RAW preview.
+    Image(ImagePreview),
+    /// Saved connection states, with no credentials.
+    Connections(Vec<Connection>),
+    /// A connection was validated and can be opened.
+    Connected(Connection),
+    /// The observed SFTP host key must be explicitly confirmed before authentication.
+    HostKey(HostKeyChallenge),
     /// Job handle.
     JobStarted(u64),
     /// Job snapshots.

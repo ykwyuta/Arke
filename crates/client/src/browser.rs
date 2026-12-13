@@ -61,7 +61,10 @@ struct Browser {
     subscriptions: Vec<Subscription>,
     clipboard: Option<(Vec<String>, bool)>,
     message: String,
-    preview: Option<String>,
+    preview: Option<Entity<crate::preview::PreviewPane>>,
+    preview_generation: u64,
+    connections: Option<Entity<crate::connections::ConnectionPanel>>,
+    connection_events: Option<Subscription>,
     jobs: Vec<arke_protocol::Job>,
     focus: FocusHandle,
     dark: bool,
@@ -69,6 +72,14 @@ struct Browser {
 }
 
 fn parent(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("remote://") {
+        let (id, relative) = rest.split_once('/').unwrap_or((rest, ""));
+        let previous = relative
+            .trim_end_matches('/')
+            .rsplit_once('/')
+            .map_or("", |(parent, _)| parent);
+        return format!("remote://{id}/{previous}");
+    }
     path.rsplit_once('/')
         .map_or(
             "/",
@@ -90,6 +101,9 @@ impl Browser {
             clipboard: None,
             message: "Connecting…".into(),
             preview: None,
+            preview_generation: 0,
+            connections: None,
+            connection_events: None,
             jobs: vec![],
             focus,
             dark: false,
@@ -420,19 +434,37 @@ impl Browser {
             self.navigate(item.path, true, cx);
             return;
         }
+        self.preview_generation += 1;
+        let generation = self.preview_generation;
         let remote = Rc::clone(&self.remote);
         cx.spawn(async move |this, cx| {
-            let result = remote.execute(Command::Preview { path: item.path }).await;
+            let path = item.path;
+            let result = remote
+                .execute(Command::Preview { path: path.clone() })
+                .await;
             let _ = this.update(cx, |this, cx| {
+                if this.preview_generation != generation {
+                    return;
+                }
                 match result {
-                    Ok(Reply::Preview(preview)) => this.preview = Some(preview.text),
+                    Ok(reply) => {
+                        match crate::preview::PreviewPane::new(Rc::clone(&remote), path, reply) {
+                            Ok(preview) => this.preview = Some(cx.new(|_| preview)),
+                            Err(message) => this.message = message,
+                        }
+                    }
                     Err(error) => this.message = error.message,
-                    _ => (),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn close_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview_generation += 1;
+        self.preview = None;
+        cx.notify();
     }
 
     fn upload(&mut self, files: Vec<web_sys::File>, cx: &mut Context<Self>) {
@@ -673,12 +705,15 @@ impl Browser {
         }
     }
     fn recycle(&mut self, cx: &mut Context<Self>) {
-        if !self.selected().is_empty()
-            && web_sys::window().and_then(|window| {
-                window
-                    .confirm_with_message("Move selected items to the server's recycle bin?")
-                    .ok()
-            }) == Some(true)
+        let selected = self.selected();
+        let message = if selected.iter().any(|path| path.starts_with("remote://")) {
+            "Permanently delete selected remote items? This cannot be undone."
+        } else {
+            "Move selected items to the server's recycle bin?"
+        };
+        if !selected.is_empty()
+            && web_sys::window().and_then(|window| window.confirm_with_message(message).ok())
+                == Some(true)
         {
             self.operate(
                 Operation::Recycle {
@@ -728,16 +763,72 @@ impl Browser {
             Button::new("rename", "Rename")
                 .disabled(count != 1)
                 .on_click(cx.listener(|this, _, _, cx| this.prompt("rename", cx))),
-            Button::new("recycle", "Recycle")
-                .disabled(count == 0)
-                .on_click(cx.listener(|this, _, _, cx| this.recycle(cx))),
+            Button::new(
+                "recycle",
+                if self.tabs[self.tab].panes[self.active]
+                    .listing
+                    .path
+                    .starts_with("remote://")
+                {
+                    "Delete"
+                } else {
+                    "Recycle"
+                },
+            )
+            .disabled(count == 0)
+            .on_click(cx.listener(|this, _, _, cx| this.recycle(cx))),
             Button::new("preview", "Quick Look")
                 .disabled(count != 1)
                 .on_click(cx.listener(|this, _, _, cx| this.preview_selected(cx))),
         ]
     }
+    fn preview_view(
+        panel: Entity<crate::preview::PreviewPane>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id("preview")
+            .flex()
+            .flex_col()
+            .h(px(420.))
+            .flex_shrink_0()
+            .overflow_y_scroll()
+            .p_4()
+            .border_t_1()
+            .border_color(theme::line())
+            .child(
+                Button::new("close-preview", "Close preview")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_preview(cx))),
+            )
+            .child(panel)
+    }
+
+    fn show_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connections.is_some() {
+            self.connections = None;
+            self.connection_events = None;
+            cx.notify();
+            return;
+        }
+        let remote = Rc::clone(&self.remote);
+        let panel = cx.new(|cx| crate::connections::ConnectionPanel::new(remote, window, cx));
+        self.connection_events = Some(cx.subscribe(
+            &panel,
+            |this, _, event: &crate::connections::Opened, cx| {
+                this.navigate(event.0.path.clone(), true, cx);
+                this.connections = None;
+                this.connection_events = None;
+                cx.notify();
+            },
+        ));
+        self.connections = Some(panel);
+        cx.notify();
+    }
+
     fn view_tools(&self, cx: &mut Context<Self>) -> Vec<Button> {
         vec![
+            Button::new("connections", "Connections")
+                .on_click(cx.listener(|this, _, window, cx| this.show_connections(window, cx))),
             Button::new(
                 "recursive",
                 if self.tabs[self.tab].panes[self.active].recursive {
@@ -835,7 +926,7 @@ impl Browser {
             (false, "f2") => self.prompt("rename", cx),
             (false, "delete" | "backspace") if !modifiers.alt => self.recycle(cx),
             (false, "escape") => {
-                self.preview = None;
+                self.close_preview(cx);
                 cx.notify();
             }
             (false, "up" | "down") => {
@@ -938,28 +1029,10 @@ impl Render for Browser {
             )
             .child(div().flex().gap_1().px_2().children(tabs))
             .child(toolbar)
+            .when_some(self.connections.clone(), gpui::ParentElement::child)
             .child(content)
-            .when_some(self.preview.clone(), |view, text| {
-                view.child(
-                    div()
-                        .id("preview")
-                        .flex()
-                        .flex_col()
-                        .h(px(280.))
-                        .overflow_y_scroll()
-                        .p_4()
-                        .border_t_1()
-                        .border_color(theme::line())
-                        .child(
-                            Button::new("close-preview", "Close preview").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.preview = None;
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(text),
-                )
+            .when_some(self.preview.clone(), |view, panel| {
+                view.child(Self::preview_view(panel, cx))
             })
             .child(
                 div()

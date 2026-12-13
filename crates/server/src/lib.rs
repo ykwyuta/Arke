@@ -1,5 +1,9 @@
 //! Native service boundary for browser and other remote clients.
+mod connections;
 mod jobs;
+mod preview;
+mod remote_ops;
+mod remote_transfer;
 mod root;
 mod service;
 mod transfer;

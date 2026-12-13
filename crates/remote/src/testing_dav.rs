@@ -167,7 +167,16 @@ fn handle(
             }
             Err(_) => (404, Vec::new()),
         },
-        "PUT" => (status(std::fs::write(&file, body), 201), Vec::new()),
+        "PUT" => {
+            if headers
+                .get("if-none-match")
+                .is_some_and(|value| value == "*")
+                && file.exists()
+            {
+                return (412, Vec::new());
+            }
+            (status(std::fs::write(&file, body), 201), Vec::new())
+        }
         "MKCOL" if file.exists() => (405, Vec::new()),
         "MKCOL" => (status(std::fs::create_dir(&file), 201), Vec::new()),
         "DELETE" => {

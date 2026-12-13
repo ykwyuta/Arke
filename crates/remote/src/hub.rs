@@ -536,21 +536,55 @@ impl Remotes {
         sink: &dyn TransferSink,
     ) -> RemoteResult<()> {
         let _ = source;
+        self.upload_with_mode(url, reader, len, sink, false)
+    }
+
+    /// Uploads without overwriting: SFTP uses exclusive create and WebDAV an HTTP precondition.
+    pub fn upload_new_file(
+        &self,
+        url: &RemoteUrl,
+        reader: &mut dyn std::io::Read,
+        len: u64,
+        sink: &dyn TransferSink,
+    ) -> RemoteResult<()> {
+        self.upload_with_mode(url, reader, len, sink, true)
+    }
+
+    fn upload_with_mode(
+        &self,
+        url: &RemoteUrl,
+        reader: &mut dyn std::io::Read,
+        len: u64,
+        sink: &dyn TransferSink,
+        new_only: bool,
+    ) -> RemoteResult<()> {
         if url.scheme.is_mtp() {
             return Err(RemoteError::ReadOnly);
         }
         if url.scheme.is_dav() {
             let mut last = 0u64;
-            return self.dav(url).upload(&url.path, reader, len, &mut |sent| {
+            let mut progress = |sent| {
                 sink.add_bytes(sent - last);
                 last = sent;
                 !sink.cancelled()
-            });
+            };
+            return if new_only {
+                self.dav(url)
+                    .upload_new(&url.path, reader, len, &mut progress)
+            } else {
+                self.dav(url).upload(&url.path, reader, len, &mut progress)
+            };
         }
         let path = url.path.clone();
         let mut file = self.with_sftp(url, |c| {
             let path = path.clone();
-            async move { c.create(&path).await }
+            async move {
+                if new_only {
+                    c.create_new(&path).await
+                } else {
+                    c.create(&path).await
+                }
+            }
         })?;
         let mut buf = vec![0u8; CHUNK];
         let result = loop {

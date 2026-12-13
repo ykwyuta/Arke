@@ -52,3 +52,6 @@ pub enum HighlightToken {
 
 /// Shared name-based multi-selection, independent of filesystem or UI.
 pub mod selection;
+
+/// Shared Office preview models.
+pub mod office;

@@ -376,11 +376,37 @@ impl DavClient {
         len: u64,
         progress: Progress<'_>,
     ) -> RemoteResult<()> {
+        self.upload_conditionally(path, reader, len, progress, false)
+    }
+
+    /// Uploads a new file with an HTTP precondition so existing data cannot be overwritten.
+    pub fn upload_new(
+        &self,
+        path: &str,
+        reader: &mut dyn Read,
+        len: u64,
+        progress: Progress<'_>,
+    ) -> RemoteResult<()> {
+        self.upload_conditionally(path, reader, len, progress, true)
+    }
+
+    fn upload_conditionally(
+        &self,
+        path: &str,
+        reader: &mut dyn Read,
+        len: u64,
+        progress: Progress<'_>,
+        new_only: bool,
+    ) -> RemoteResult<()> {
+        let mut headers = vec![("Content-Type", "application/octet-stream".to_owned())];
+        if new_only {
+            headers.push(("If-None-Match", "*".into()));
+        }
         let status = self.send(
             "PUT",
             path,
             false,
-            vec![("Content-Type", "application/octet-stream".to_owned())],
+            headers,
             Body::Stream { reader, len },
             &mut io::sink(),
             progress,

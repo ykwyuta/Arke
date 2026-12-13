@@ -118,17 +118,14 @@ fn native_copy_move_rename_and_undo_do_not_overwrite() {
     std::fs::write(temp.path().join("source.txt"), "original").unwrap();
     std::fs::create_dir(temp.path().join("dest")).unwrap();
     let service = service(temp.path());
-    assert_eq!(
-        finish(
-            &service,
-            Operation::Copy {
-                paths: vec!["/source.txt".into()],
-                destination: "/dest".into()
-            }
-        )
-        .state,
-        JobState::Done
+    let first_copy = finish(
+        &service,
+        Operation::Copy {
+            paths: vec!["/source.txt".into()],
+            destination: "/dest".into(),
+        },
     );
+    assert_eq!(first_copy.state, JobState::Done, "{:?}", first_copy.error);
     assert_eq!(
         finish(
             &service,

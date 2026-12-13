@@ -26,6 +26,9 @@ pub(crate) async fn download(
     Query(query): Query<FileQuery>,
     request: Request,
 ) -> Result<Response, StatusCode> {
+    if query.path.starts_with(crate::connections::PREFIX) {
+        return crate::remote_transfer::download(service, query.path).await;
+    }
     let path = tokio::task::spawn_blocking(move || {
         let path = service.root.resolve(&query.path, true)?;
         let entry = service.root.stat(&path)?;
@@ -87,6 +90,9 @@ pub(crate) async fn upload(
     {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
+    if query.path.starts_with(crate::connections::PREFIX) {
+        return crate::remote_transfer::upload(service, query.path, request.into_body()).await;
+    }
     let root = Arc::clone(&service.root);
     let (path, temporary, file) = tokio::task::spawn_blocking(move || {
         let path = root.resolve(&query.path, true)?;
@@ -114,8 +120,25 @@ pub(crate) async fn upload(
             StatusCode::BAD_REQUEST
         }
     })?;
+    receive(request.into_body(), file).await?;
+    tokio::task::spawn_blocking(move || {
+        service
+            .root
+            .check(&path)
+            .map_err(|_cause| StatusCode::FORBIDDEN)?;
+        temporary
+            .persist_noclobber(path)
+            .map_err(|_cause| StatusCode::CONFLICT)?;
+        Ok::<_, StatusCode>(())
+    })
+    .await
+    .map_err(|_cause| StatusCode::INTERNAL_SERVER_ERROR)??;
+    Ok(StatusCode::CREATED)
+}
+
+pub(crate) async fn receive(body: Body, file: std::fs::File) -> Result<u64, StatusCode> {
     let mut output = tokio::fs::File::from_std(file);
-    let mut stream = request.into_body().into_data_stream();
+    let mut stream = body.into_data_stream();
     let mut received = 0_u64;
     while let Some(block) = stream.next().await {
         let block = block.map_err(|_cause| StatusCode::BAD_REQUEST)?;
@@ -133,17 +156,5 @@ pub(crate) async fn upload(
         .await
         .map_err(|_cause| StatusCode::INSUFFICIENT_STORAGE)?;
     drop(output);
-    tokio::task::spawn_blocking(move || {
-        service
-            .root
-            .check(&path)
-            .map_err(|_cause| StatusCode::FORBIDDEN)?;
-        temporary
-            .persist_noclobber(path)
-            .map_err(|_cause| StatusCode::CONFLICT)?;
-        Ok::<_, StatusCode>(())
-    })
-    .await
-    .map_err(|_cause| StatusCode::INTERNAL_SERVER_ERROR)??;
-    Ok(StatusCode::CREATED)
+    Ok(received)
 }

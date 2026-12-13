@@ -15,6 +15,7 @@ arke-protocol.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 serde_json.workspace = true
+base64.workspace = true
 arke-ui.workspace = true
 arke-types.workspace = true
 gpui = { workspace = true, default-features = false }
