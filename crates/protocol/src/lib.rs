@@ -365,6 +365,8 @@ pub enum Reply {
     Connections(Vec<Connection>),
     /// Private key file names in the server account's `~/.ssh`.
     SshKeys(Vec<String>),
+    /// Trusted SFTP host keys.
+    KnownHosts(Vec<KnownHost>),
     /// A connection was validated and can be opened.
     Connected(Connection),
     /// The observed SFTP host key must be explicitly confirmed before authentication.

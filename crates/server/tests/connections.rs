@@ -568,3 +568,53 @@ fn webdav_partial_transport_rejects_ignored_range_before_forwarding_body() {
     );
     server.join().unwrap();
 }
+
+#[test]
+fn forgotten_host_keys_are_asked_for_again() {
+    let local = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let port = arke_remote::testing::serve_sftp(files.path().into(), 72);
+    let service = Service::with_state(local.path(), Some(state.path())).unwrap();
+    let form = form(format!("sftp://127.0.0.1:{port}/"));
+    let Reply::HostKey(key) = remote(&service, RemoteCommand::Connect(form.clone())).unwrap()
+    else {
+        panic!("untrusted key")
+    };
+    let Reply::KnownHosts(hosts) = remote(&service, RemoteCommand::KnownHosts).unwrap() else {
+        panic!("known hosts")
+    };
+    assert!(hosts.is_empty());
+    remote(
+        &service,
+        RemoteCommand::ConfirmKey {
+            challenge: key.id,
+            accept: true,
+        },
+    )
+    .unwrap();
+    let Reply::KnownHosts(hosts) = remote(&service, RemoteCommand::KnownHosts).unwrap() else {
+        panic!("known hosts")
+    };
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0].fingerprint, key.fingerprint);
+    assert!(hosts[0].host.contains(&port.to_string()));
+    let connection = connected(remote(&service, RemoteCommand::Connect(form.clone())).unwrap());
+    remote(&service, RemoteCommand::Disconnect { id: connection.id }).unwrap();
+    remote(
+        &service,
+        RemoteCommand::ForgetHost {
+            host: hosts[0].host.clone(),
+            algorithm: hosts[0].algorithm.clone(),
+        },
+    )
+    .unwrap();
+    let Reply::KnownHosts(hosts) = remote(&service, RemoteCommand::KnownHosts).unwrap() else {
+        panic!("known hosts")
+    };
+    assert!(hosts.is_empty());
+    assert!(matches!(
+        remote(&service, RemoteCommand::Connect(form)).unwrap(),
+        Reply::HostKey(_)
+    ));
+}

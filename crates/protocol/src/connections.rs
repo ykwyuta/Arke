@@ -63,6 +63,17 @@ pub struct HostKeyChallenge {
     pub changed: bool,
 }
 
+/// One trusted SFTP host key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownHost {
+    /// `host` or `[host]:port`, as written in known_hosts.
+    pub host: String,
+    /// Key type, e.g. `ssh-ed25519`.
+    pub algorithm: String,
+    /// OpenSSH SHA256 fingerprint; empty when the stored key cannot be read.
+    pub fingerprint: String,
+}
+
 /// Connection control messages.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", content = "params", rename_all = "snake_case")]
@@ -72,6 +83,15 @@ pub enum RemoteCommand {
     /// The private keys of the server's account (file names in its `~/.ssh`) a location can
     /// sign in with. The keys themselves never leave the server.
     SshKeys,
+    /// The SFTP host keys this server trusts (its known_hosts file).
+    KnownHosts,
+    /// Stop trusting one host key; the next connection to that host asks again.
+    ForgetHost {
+        /// `host` or `[host]:port`, as [`KnownHost::host`] gives it.
+        host: String,
+        /// Key type, e.g. `ssh-ed25519`.
+        algorithm: String,
+    },
     /// Connect or update a location, checking its root before it is saved.
     Connect(Connect),
     /// Confirm or reject the exact key held by the server; no browser-supplied key is trusted.

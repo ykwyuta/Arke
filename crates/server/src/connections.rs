@@ -1,6 +1,8 @@
 //! Saved locations and the original native SFTP/WebDAV connection hub.
 use arke_core::remote::{RemoteUrl, Scheme};
-use arke_protocol::{Connect, Connection, Failure, HostKeyChallenge, RemoteCommand, Reply};
+use arke_protocol::{
+    Connect, Connection, Failure, HostKeyChallenge, KnownHost, RemoteCommand, Reply,
+};
 use arke_remote::{HostKey, RemoteError, Remotes, RemotesConfig};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
@@ -99,6 +101,23 @@ impl Connections {
                 self.entries.lock().values().cloned().collect(),
             )),
             RemoteCommand::SshKeys => Ok(Reply::SshKeys(ssh_keys())),
+            RemoteCommand::KnownHosts => Ok(Reply::KnownHosts(
+                self.hub()?
+                    .trusted_hosts()
+                    .into_iter()
+                    .map(|key| KnownHost {
+                        host: key.host,
+                        algorithm: key.algorithm,
+                        fingerprint: key.fingerprint,
+                    })
+                    .collect(),
+            )),
+            RemoteCommand::ForgetHost { host, algorithm } => {
+                self.hub()?
+                    .forget_host(&host, &algorithm)
+                    .map_err(local_error)?;
+                Ok(Reply::Done)
+            }
             RemoteCommand::Connect(form) => self.connect(form),
             RemoteCommand::ConfirmKey { challenge, accept } => {
                 let key = self.pending.lock().remove(&challenge).ok_or_else(|| {

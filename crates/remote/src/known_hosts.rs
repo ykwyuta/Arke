@@ -66,6 +66,46 @@ pub fn with_trusted(text: &str, host: &HostKey) -> String {
     out
 }
 
+/// The trusted keys in known_hosts text, one per host of a line: `(host, algorithm, key)`.
+pub fn entries(text: &str) -> Vec<(String, String, String)> {
+    text.lines()
+        .filter_map(parse_line)
+        .flat_map(|(hosts, algo, data)| {
+            hosts
+                .split(',')
+                .filter(|host| !host.is_empty())
+                .map(move |host| (host.to_owned(), algo.to_owned(), data.to_owned()))
+        })
+        .collect()
+}
+
+/// `text` without `host`'s key of type `algorithm`: a line naming other hosts too keeps them.
+/// Lines Arke does not read (hashed, markers, comments) stay as they are.
+pub fn without(text: &str, host: &str, algorithm: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        match parse_line(line) {
+            Some((hosts, algo, data))
+                if algo == algorithm && hosts.split(',').any(|h| h.eq_ignore_ascii_case(host)) =>
+            {
+                let rest: Vec<&str> = hosts
+                    .split(',')
+                    .filter(|h| !h.eq_ignore_ascii_case(host))
+                    .collect();
+                if !rest.is_empty() {
+                    use std::fmt::Write as _;
+                    let _ = writeln!(out, "{} {algo} {data}", rest.join(","));
+                }
+            }
+            _ => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
 fn parse_line(line: &str) -> Option<(&str, &str, &str)> {
     let line = line.trim();
     if line.is_empty() || line.starts_with(['#', '@', '|']) {
@@ -104,6 +144,33 @@ impl KnownHosts {
         check(&self.read(), &host.host, &host.algorithm, &host.key)
     }
 
+    /// The trusted keys: `(host, algorithm, key)`.
+    pub fn list(&self) -> Vec<(String, String, String)> {
+        entries(&self.read())
+    }
+
+    /// Stops trusting `host`'s key of type `algorithm`: the next connection asks again.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "The lock is held on purpose until the file is written"
+    )]
+    pub fn forget(&self, host: &str, algorithm: &str) -> io::Result<()> {
+        let Some(path) = &self.path else {
+            let mut memory = self.memory.lock();
+            *memory = without(&memory, host, algorithm);
+            return Ok(());
+        };
+        let _writing = self.memory.lock();
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, without(&text, host, algorithm))?;
+        std::fs::rename(&tmp, path)
+    }
+
     /// Trusts the key from now on, replacing an older key of the same type.
     #[expect(
         clippy::significant_drop_tightening,
@@ -139,6 +206,29 @@ mod tests {
             fingerprint: "SHA256:x".into(),
             key: data.into(),
         }
+    }
+
+    #[test]
+    fn listing_and_forgetting_keep_other_hosts_and_lines() {
+        let text =
+            "# mine\nnas,[nas]:2222 ssh-ed25519 AAAA\n|1|hashed ssh-rsa BBBB\nweb ssh-rsa CCCC\n";
+        assert_eq!(
+            entries(text),
+            [
+                ("nas".into(), "ssh-ed25519".into(), "AAAA".into()),
+                ("[nas]:2222".into(), "ssh-ed25519".into(), "AAAA".into()),
+                ("web".into(), "ssh-rsa".into(), "CCCC".into()),
+            ]
+        );
+        assert_eq!(
+            without(text, "NAS", "ssh-ed25519"),
+            "# mine\n[nas]:2222 ssh-ed25519 AAAA\n|1|hashed ssh-rsa BBBB\nweb ssh-rsa CCCC\n"
+        );
+        assert_eq!(
+            without(text, "web", "ssh-ed25519"),
+            text,
+            "another type of the same host stays"
+        );
     }
 
     #[test]

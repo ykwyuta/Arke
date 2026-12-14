@@ -108,7 +108,7 @@ A compiled dependency alone does not make its features available remotely.
 | Operations | Native copy/move/rename/mkdir/new file/recycle/delete, batch rename, local conflict dialogs, undo/redo, drive queues, pause/cancel, full job history, ZIP creation/extraction, verification and persistent shelf | Remote conflict handling and remaining native operation controls |
 | Transfers | Streamed local/remote uploads and downloads; HTTP ranges for local/SFTP/WebDAV files | Directory downloads, drag/drop, upload progress |
 | Preview | Selectable native highlighted text, Markdown, DOCX/XLSX/PPTX variants, images/embedded-JPEG RAW, paged PDF, archive listing and browser audio/video controls | Remaining native preview commands/formats, find and full-file text paging |
-| Places | Explicit local export, SFTP/WebDAV saved locations, connect/reconnect/disconnect/remove, credentials and observed SSH host-key confirmation | Device support and remaining native connection settings |
+| Places | Explicit local export, SFTP/WebDAV saved locations, connect/reconnect/disconnect/remove, credentials, observed SSH host-key confirmation and the trusted host-key list | Device support and remaining native connection settings |
 | Settings | Persistent theme/view preferences, favorites, sessions, named workspaces and shelf; native properties and SHA-256 | Complete native settings, localization and accessibility checks |
 | Terminal | Embedded terminal in the browser: shells in a Linux PTY or Windows ConPTY on the server, opened in the current folder, several as tabs, kept across reloads (`terminal` capability) | Mouse reporting to full-screen programs, a resizable dock and configurable font |
 | OS integration | Server uses its host's native file engine | Supported host features with explicit capability negotiation; default-application opening is excluded |
@@ -179,6 +179,8 @@ native saved credential or SSH agent when available. Password fields are masked.
 An SFTP location can instead sign in with a private key from the server account's `~/.ssh`
 (chosen under "SFTP key"; the password field then takes its passphrase). Only the key's file
 name crosses the network, and only files that start as a private key are offered.
+"Trusted SSH hosts" at the bottom of the panel lists the trusted host keys with their SHA256
+fingerprints; Remove (after a confirmation) forgets one, and the next connection asks again.
 
 The server stores connection labels/URLs and known hosts under the platform's Arke `web`
 state directory. Override it with `--state /private/arke-web`; keep it outside the exported

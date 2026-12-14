@@ -183,6 +183,33 @@ impl Remotes {
         self.known.trust(key)
     }
 
+    /// The trusted host keys, with their fingerprints (empty for a key that does not parse).
+    pub fn trusted_hosts(&self) -> Vec<HostKey> {
+        self.known
+            .list()
+            .into_iter()
+            .map(|(host, algorithm, key)| {
+                let fingerprint =
+                    russh::keys::PublicKey::from_openssh(&format!("{algorithm} {key}"))
+                        .map_or_else(
+                            |_| String::new(),
+                            |public| public.fingerprint(russh::keys::HashAlg::Sha256).to_string(),
+                        );
+                HostKey {
+                    host,
+                    algorithm,
+                    fingerprint,
+                    key,
+                }
+            })
+            .collect()
+    }
+
+    /// Stops trusting `host`'s key of type `algorithm`: the next connection asks again.
+    pub fn forget_host(&self, host: &str, algorithm: &str) -> std::io::Result<()> {
+        self.known.forget(host, algorithm)
+    }
+
     /// Signs in with `secret` (password, or the key file's passphrase), checking it by opening
     /// `url`. On success the secret is kept for this session, and saved in Credential Manager
     /// when `remember` is set. On failure nothing changes.

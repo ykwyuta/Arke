@@ -1,6 +1,8 @@
 //! The connection manager uses the original hub's credential and host-key decisions.
 use crate::{Client, transport::Fetch};
-use arke_protocol::{Command, Connect, Connection, HostKeyChallenge, RemoteCommand, Reply};
+use arke_protocol::{
+    Command, Connect, Connection, HostKeyChallenge, KnownHost, RemoteCommand, Reply,
+};
 use arke_ui::assets::Icon;
 use arke_ui::{
     components::{Button, ButtonVariant, Checkbox, IconButton, field},
@@ -31,6 +33,8 @@ pub(crate) struct ConnectionPanel {
     key: Option<String>,
     busy: bool,
     entries: Vec<Connection>,
+    /// The SFTP host keys the server trusts.
+    hosts: Vec<KnownHost>,
     pending: Option<HostKeyChallenge>,
     message: String,
     _subscriptions: Vec<Subscription>,
@@ -73,6 +77,7 @@ impl ConnectionPanel {
             key: None,
             busy: false,
             entries: vec![],
+            hosts: vec![],
             pending: None,
             message: String::new(),
             _subscriptions: subscriptions,
@@ -88,9 +93,15 @@ impl ConnectionPanel {
             let keys = remote
                 .execute(Command::Remote(RemoteCommand::SshKeys))
                 .await;
+            let hosts = remote
+                .execute(Command::Remote(RemoteCommand::KnownHosts))
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if let Ok(Reply::SshKeys(keys)) = keys {
                     this.keys = keys;
+                }
+                if let Ok(Reply::KnownHosts(hosts)) = hosts {
+                    this.hosts = hosts;
                 }
                 match result {
                     Ok(Reply::Connections(entries)) => this.entries = entries,
@@ -306,6 +317,67 @@ impl ConnectionPanel {
 }
 
 impl ConnectionPanel {
+    /// The trusted host keys, each removable after a confirmation.
+    fn trusted_hosts(&self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+        self.hosts
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let host = entry.host.clone();
+                let algorithm = entry.algorithm.clone();
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(theme::s_6())
+                    .px(theme::s_8())
+                    .py(theme::s_4())
+                    .rounded(theme::r_8())
+                    .hover(|row| row.bg(theme::wash()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(gpui::px(200.))
+                            .overflow_hidden()
+                            .child(format!("{} · {}", entry.host, entry.algorithm))
+                            .child(
+                                div()
+                                    .font_family(theme::mono_font())
+                                    .text_size(theme::fs_12())
+                                    .text_color(theme::text_muted())
+                                    .child(if entry.fingerprint.is_empty() {
+                                        "Unreadable key".to_owned()
+                                    } else {
+                                        entry.fingerprint.clone()
+                                    }),
+                            ),
+                    )
+                    .child(
+                        Button::new(("forget-host", i), "Remove")
+                            .variant(ButtonVariant::Subtle)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let message = format!(
+                                    "Stop trusting the {algorithm} key of {host}? \
+                                     The next connection asks again."
+                                );
+                                if web_sys::window()
+                                    .and_then(|window| window.confirm_with_message(&message).ok())
+                                    == Some(true)
+                                {
+                                    this.manage(
+                                        RemoteCommand::ForgetHost {
+                                            host: host.clone(),
+                                            algorithm: algorithm.clone(),
+                                        },
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+            })
+            .collect()
+    }
+
     fn controls(&self, cx: &mut Context<Self>) -> gpui::Div {
         let http = cx.listener(|this, on: &bool, _, cx| {
             this.allow_http = *on;
@@ -453,5 +525,15 @@ impl Render for ConnectionPanel {
             )
         })
         .children(self.saved(cx))
+        .when(!self.hosts.is_empty(), |view| {
+            view.child(
+                div()
+                    .pt(theme::s_8())
+                    .text_size(theme::fs_13())
+                    .text_color(theme::text_muted())
+                    .child("Trusted SSH hosts"),
+            )
+        })
+        .children(self.trusted_hosts(cx))
     }
 }
