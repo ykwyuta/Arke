@@ -113,6 +113,54 @@ fn version_and_export_boundary_are_enforced() {
     assert_eq!(job.state, JobState::Failed);
 }
 
+/// Linux names may hold `:` and `\\`, which only Windows reserves.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_names_may_hold_colons_and_backslashes() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("plain.txt"), "x").unwrap();
+    std::fs::create_dir(temp.path().join("a:b")).unwrap();
+    let service = service(temp.path());
+    let rename = finish(
+        &service,
+        Operation::Rename {
+            path: "/plain.txt".into(),
+            name: r"12:30 \ notes.txt".into(),
+        },
+    );
+    assert_eq!(rename.state, JobState::Done, "{:?}", rename.error);
+    let copy = finish(
+        &service,
+        Operation::Copy {
+            paths: vec![r"/12:30 \ notes.txt".into()],
+            destination: "/a:b".into(),
+        },
+    );
+    assert_eq!(copy.state, JobState::Done, "{:?}", copy.error);
+    assert!(temp.path().join(r"a:b/12:30 \ notes.txt").is_file());
+    let Reply::Listing(listing) = call(
+        &service,
+        Command::Browse {
+            path: "/a:b".into(),
+            query: String::new(),
+            options: arke_protocol::ViewOptions::default(),
+        },
+    )
+    .unwrap() else {
+        panic!("listing")
+    };
+    assert_eq!(listing.entries[0].path, r"/a:b/12:30 \ notes.txt");
+    assert!(
+        call(
+            &service,
+            Command::Stat {
+                path: "/a\0b".into()
+            }
+        )
+        .is_err()
+    );
+}
+
 #[test]
 fn native_copy_move_rename_and_undo_do_not_overwrite() {
     let temp = tempfile::tempdir().unwrap();

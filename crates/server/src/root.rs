@@ -6,6 +6,15 @@ use arke_core::fs::{DirIter, Fs, ReadSeek, WatchCallback};
 use arke_core::path::unverbatim;
 use arke_core::{Entry, EntryKind, RealFs};
 
+/// Characters no name in the export may hold on this OS, besides `/`, which separates names
+/// everywhere: Windows takes `\\` as a separator too and `:` for drives and streams; Linux
+/// takes any byte but NUL.
+#[cfg(windows)]
+pub(crate) const NOT_IN_NAMES: &[char] = &['\\', ':', '\0'];
+/// Characters no name in the export may hold on this OS, besides `/`.
+#[cfg(not(windows))]
+pub(crate) const NOT_IN_NAMES: &[char] = &['\0'];
+
 /// A single explicitly exported folder; never the host's implicit filesystem root.
 #[derive(Debug)]
 pub(crate) struct Root {
@@ -28,7 +37,7 @@ impl Root {
 
     /// Resolve a portable path and check every existing component.
     pub(crate) fn resolve(&self, virtual_path: &str, change_root: bool) -> io::Result<PathBuf> {
-        if virtual_path.contains(['\\', ':', '\0']) {
+        if virtual_path.contains(NOT_IN_NAMES) {
             return Err(denied());
         }
         let mut path = self.path.clone();

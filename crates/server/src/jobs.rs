@@ -454,7 +454,12 @@ fn execute(
 }
 
 fn name(value: &str) -> io::Result<&str> {
-    if value.is_empty() || value == "." || value == ".." || value.contains(['/', '\\', ':', '\0']) {
+    if value.is_empty()
+        || value == "."
+        || value == ".."
+        || value.contains('/')
+        || value.contains(crate::root::NOT_IN_NAMES)
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Expected a single file name",

@@ -622,7 +622,12 @@ impl Service {
                     .hits
                     .iter()
                     .filter_map(|hit| {
-                        let path = results.root.join(hit.rel.replace('\\', "/"));
+                        // The index separates names with the OS's separator.
+                        let path = if cfg!(windows) {
+                            results.root.join(hit.rel.replace('\\', "/"))
+                        } else {
+                            results.root.join(&*hit.rel)
+                        };
                         if let Some(prefix) = &remote_prefix {
                             Some(remote_entry(
                                 &hit.entry,
