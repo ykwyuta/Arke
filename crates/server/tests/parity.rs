@@ -615,6 +615,23 @@ fn native_history_ranking_persists_can_be_disabled_and_can_be_forgotten() {
         || matches!(call(&service, Command::IndexStatus).unwrap(), Reply::IndexStatus(s) if s.count.is_some() && !s.building),
     );
     assert_eq!(results(&service)[0], chosen);
+    std::fs::create_dir(root.path().join("c")).unwrap();
+    call(&service, Command::Visit { path: "/c".into() }).unwrap();
+    let recent = |service: &Service| {
+        let Reply::Visits(visits) = call(service, Command::RecentVisits { limit: 10 }).unwrap()
+        else {
+            panic!("visits")
+        };
+        visits
+            .into_iter()
+            .map(|v| (v.path, v.is_dir))
+            .collect::<Vec<_>>()
+    };
+    let visits = recent(&service);
+    assert!(visits.contains(&("/c".to_owned(), true)));
+    assert!(visits.contains(&(chosen.clone(), false)));
+    std::fs::remove_dir(root.path().join("c")).unwrap();
+    assert!(!recent(&service).iter().any(|(p, _)| p == "/c"));
     let Reply::Preferences(mut preferences) = call(&service, Command::Preferences(None)).unwrap()
     else {
         panic!("preferences")

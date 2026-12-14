@@ -123,6 +123,7 @@ impl Service {
             | Command::TerminalClose { .. }) => self.terminal(command),
             Command::Visit { path } => self.workspace.visit(&self.root, &path),
             Command::ForgetVisits => self.workspace.forget_visits(),
+            Command::RecentVisits { limit } => Ok(self.workspace.recent(&self.root, limit)),
             Command::ClearJobs => {
                 self.jobs.clear()?;
                 Ok(Reply::Done)

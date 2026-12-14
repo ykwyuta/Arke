@@ -60,6 +60,11 @@ pub enum Command {
     },
     /// Clear stored file/folder visit weights.
     ForgetVisits,
+    /// The most recent remembered visits that still exist, newest first.
+    RecentVisits {
+        /// Most visits returned.
+        limit: u32,
+    },
     /// Forget completed operation history and its undo metadata; active jobs prevent clearing.
     ClearJobs,
     /// Compute a checksum with the shared native pipeline.
@@ -355,6 +360,8 @@ pub enum Reply {
     JobStarted(u64),
     /// Job snapshots.
     Jobs(Vec<Job>),
+    /// Recent visits, newest first.
+    Visits(Vec<RecentVisit>),
     /// Acknowledgement.
     Done,
 }

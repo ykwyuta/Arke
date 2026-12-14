@@ -151,3 +151,15 @@ pub struct IndexStatus {
     /// Some folders could not be watched.
     pub partial: bool,
 }
+/// A remembered visit to a folder or an opened file, for the Home page's recent list.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecentVisit {
+    /// Export-relative location.
+    pub path: String,
+    /// A folder (visited) rather than a file (opened).
+    pub is_dir: bool,
+    /// What it is, for its icon.
+    pub kind: arke_types::FileKind,
+    /// Last visit, Unix seconds.
+    pub last: u64,
+}

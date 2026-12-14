@@ -81,6 +81,32 @@ impl Workspace {
         }
         Ok(Reply::Done)
     }
+    /// The newest visits still inside the export and still there; none while history is off.
+    pub(crate) fn recent(&self, root: &Root, limit: u32) -> Reply {
+        use arke_core::Fs as _;
+        if self.preferences.lock().visit_history != arke_protocol::HistoryMode::Remember {
+            return Reply::Visits(Vec::new());
+        }
+        let mut visits = self.history.visits();
+        visits.sort_by_key(|v| std::cmp::Reverse(v.last));
+        let limit = usize::try_from(limit.min(200)).unwrap_or(200);
+        Reply::Visits(
+            visits
+                .into_iter()
+                .filter_map(|v| {
+                    let path = root.virtual_path(&v.path).ok()?;
+                    let entry = root.stat(&v.path).ok()?;
+                    Some(arke_protocol::RecentVisit {
+                        path,
+                        is_dir: entry.is_dir_like(),
+                        kind: arke_core::filetype::file_kind(&entry),
+                        last: v.last,
+                    })
+                })
+                .take(limit)
+                .collect(),
+        )
+    }
     pub(crate) fn forget_visits(&self) -> Result<Reply, Failure> {
         self.history.clear().map_err(failure)?;
         Ok(Reply::Done)

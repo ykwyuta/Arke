@@ -21,6 +21,8 @@ use crate::{Client, transport::Fetch};
 
 mod chrome;
 mod context_menu;
+mod home;
+use home::HOME;
 mod dnd;
 pub(crate) use chrome::format_size;
 mod keys;
@@ -135,6 +137,8 @@ struct Browser {
     terminal: Option<terminal::TerminalDock>,
     /// The right-click menu, while it is open.
     context_menu: Option<context_menu::ContextMenu>,
+    /// The Home page's recent visits, once loaded.
+    recent: Option<Vec<arke_protocol::RecentVisit>>,
     /// Takes files dropped from the computer onto the page.
     _file_drops: Option<Closure<dyn FnMut(web_sys::DragEvent)>>,
 }
@@ -181,6 +185,7 @@ impl Browser {
             upload_picker: Self::make_upload_picker(cx),
             terminal: None,
             context_menu: None,
+            recent: None,
             _file_drops: Self::listen_for_file_drops(cx),
         };
         browser.add_tab(window, cx);
@@ -335,6 +340,12 @@ impl Browser {
         let state = &mut self.tabs[tab].panes[pane];
         state.generation = self.load_generation;
         let generation = state.generation;
+        if state.listing.path == HOME {
+            Rc::make_mut(&mut state.listing).entries.clear();
+            state.selected.clear();
+            self.load_recent(cx);
+            return;
+        }
         let (path, indexed, command) = self.browse_command(tab, pane, cx);
         let remote = Rc::clone(&self.remote);
         cx.spawn(async move |this, cx| {
@@ -654,12 +665,16 @@ impl Browser {
             self.navigate(item.path, true, cx);
             return;
         }
-        self.record_visit(item.path.clone(), cx);
+        self.open_file(item.path, cx);
+    }
+
+    /// Shows a file in the preview, and remembers it was opened.
+    fn open_file(&mut self, path: String, cx: &mut Context<Self>) {
+        self.record_visit(path.clone(), cx);
         self.preview_generation += 1;
         let generation = self.preview_generation;
         let remote = Rc::clone(&self.remote);
         cx.spawn(async move |this, cx| {
-            let path = item.path;
             let result = remote
                 .execute(Command::Preview { path: path.clone() })
                 .await;
@@ -936,6 +951,7 @@ impl Browser {
         let listing = Rc::clone(&pane.listing);
         let tab = self.tab;
         let details = self.preferences.view.mode == arke_protocol::ViewMode::Details;
+        let home = listing.path == HOME;
         div()
             .id(("pane", index))
             .flex()
@@ -962,33 +978,42 @@ impl Browser {
             .on_drop(
                 cx.listener(move |this, dragged: &dnd::DraggedFiles, window, cx| {
                     let destination = this.tabs[this.tab].panes[index].listing.path.clone();
-                    this.drop_files(dragged, destination, window, cx);
+                    if destination != HOME {
+                        this.drop_files(dragged, destination, window, cx);
+                    }
                 }),
             )
             .child(self.pane_bar(index, window, cx))
-            .when(details, |pane| pane.child(self.column_header(cx)))
-            .child(match self.preferences.view.mode {
-                arke_protocol::ViewMode::Photos => {
-                    self.photo_view(index, window, cx).into_any_element()
-                }
-                arke_protocol::ViewMode::Icons => {
-                    self.grid_view(index, window, cx).into_any_element()
-                }
-                arke_protocol::ViewMode::Columns => self.columns_view(index, cx).into_any_element(),
-                arke_protocol::ViewMode::Details => uniform_list(
-                    ("files", index),
-                    listing.entries.len(),
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                        range
-                            .map(|row| this.row_view(tab, index, row, &listing.entries[row], cx))
-                            .collect()
-                    }),
-                )
-                .track_scroll(&pane.scroll)
-                .flex_1()
-                .into_any_element(),
+            .when(home, |pane| pane.child(self.home_view(index, cx)))
+            .when(details && !home, |pane| pane.child(self.column_header(cx)))
+            .when(!home, |view| {
+                view.child(match self.preferences.view.mode {
+                    arke_protocol::ViewMode::Photos => {
+                        self.photo_view(index, window, cx).into_any_element()
+                    }
+                    arke_protocol::ViewMode::Icons => {
+                        self.grid_view(index, window, cx).into_any_element()
+                    }
+                    arke_protocol::ViewMode::Columns => {
+                        self.columns_view(index, cx).into_any_element()
+                    }
+                    arke_protocol::ViewMode::Details => uniform_list(
+                        ("files", index),
+                        listing.entries.len(),
+                        cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                            range
+                                .map(|row| {
+                                    this.row_view(tab, index, row, &listing.entries[row], cx)
+                                })
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(&pane.scroll)
+                    .flex_1()
+                    .into_any_element(),
+                })
             })
-            .child(self.status_line(index))
+            .when(!home, |pane| pane.child(self.status_line(index)))
     }
 
     fn copy(&mut self, moving: bool, cx: &mut Context<Self>) {
@@ -1311,6 +1336,9 @@ impl Browser {
 
     /// The name of a folder for a tab or a breadcrumb: a saved location's own name for its root.
     fn folder_name(&self, path: &str) -> String {
+        if path == HOME {
+            return "Home".into();
+        }
         let name = chrome::leaf(path);
         let root = path
             .strip_prefix("remote://")

@@ -44,6 +44,7 @@ impl Browser {
     }
     pub(super) fn record_visit(&self, path: String, cx: &mut Context<Self>) {
         if path.starts_with("remote://")
+            || path == super::HOME
             || self.preferences.visit_history == arke_protocol::HistoryMode::Disabled
         {
             return;

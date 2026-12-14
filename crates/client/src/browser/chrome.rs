@@ -176,7 +176,7 @@ pub(super) fn leaf(path: &str) -> String {
         .rsplit('/')
         .next()
         .filter(|s| !s.is_empty())
-        .unwrap_or("Home")
+        .unwrap_or("This server")
         .to_owned()
 }
 
@@ -303,7 +303,11 @@ impl Browser {
                 let active = i == self.tab;
                 Self::side_row(
                     ("side-tab", i),
-                    kind_icon(FileKind::Folder, theme::icon()),
+                    if tab.panes[0].listing.path == super::HOME {
+                        Self::place_icon(Icon::KfHome)
+                    } else {
+                        kind_icon(FileKind::Folder, theme::icon())
+                    },
                     self.folder_name(&tab.panes[0].listing.path),
                     active,
                 )
@@ -341,6 +345,13 @@ impl Browser {
             "place-home",
             Self::place_icon(Icon::KfHome),
             "Home".into(),
+            here == super::HOME,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.navigate(super::HOME.into(), true, cx)));
+        let server = Self::side_row(
+            "place-server",
+            Self::place_icon(Icon::Drive),
+            "This server".into(),
             here == "/",
         )
         .on_click(cx.listener(|this, _, _, cx| this.navigate("/".into(), true, cx)));
@@ -417,6 +428,7 @@ impl Browser {
                     ))
                     .children(favorites)
                     .child(Self::section("Places", vec![]))
+                    .child(server)
                     .child(connections)
                     .child(shelf_row)
                     .child(Self::section("Tabs", vec![add_tab.into_any_element()]))
@@ -555,8 +567,10 @@ impl Browser {
                 so_far.push('/');
                 crumbs.push((self.folder_name(&so_far), so_far.clone()));
             }
+        } else if path == super::HOME {
+            crumbs.push(("Home".into(), path));
         } else {
-            crumbs.push(("Home".into(), "/".into()));
+            crumbs.push(("This server".into(), "/".into()));
             let mut so_far = String::new();
             for part in path.split('/').filter(|p| !p.is_empty()) {
                 so_far.push('/');
@@ -650,22 +664,23 @@ impl Browser {
         remote: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let home = self.tabs[self.tab].panes[index].listing.path == super::HOME;
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(theme::s_2())
             .child(
-                tool(("mkdir", index), Icon::FolderPlus, "New folder").on_click(cx.listener(
-                    move |this, _, _, cx| {
+                tool(("mkdir", index), Icon::FolderPlus, "New folder")
+                    .disabled(home)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.active = index;
                         this.prompt("mkdir", cx);
-                    },
-                )),
+                    })),
             )
             .child(
                 tool(("upload", index), Icon::ArrowUp, "Upload files here")
-                    .disabled(self.upload_picker.is_none())
+                    .disabled(home || self.upload_picker.is_none())
                     .on_click(cx.listener(move |this, _, _, _| {
                         this.active = index;
                         if let Some(picker) = &this.upload_picker {

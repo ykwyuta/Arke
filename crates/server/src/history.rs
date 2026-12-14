@@ -88,6 +88,9 @@ impl History {
         drop(visits);
         Ok(())
     }
+    pub(crate) fn visits(&self) -> Vec<Visit> {
+        self.visits.lock().visits().cloned().collect()
+    }
     pub(crate) fn snapshot(&self) -> Arc<FrecencySnapshot> {
         Arc::new(self.visits.lock().snapshot(now()))
     }

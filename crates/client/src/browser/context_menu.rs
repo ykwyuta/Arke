@@ -65,6 +65,9 @@ impl Browser {
     ) {
         window.focus(&self.focus, cx);
         self.active = pane;
+        if self.tabs[self.tab].panes[pane].listing.path == super::HOME {
+            return;
+        }
         self.tabs[self.tab].panes[pane].selected.clear();
         self.context_menu = Some(ContextMenu {
             at: event.position,

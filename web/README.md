@@ -270,6 +270,14 @@ Run it only against disposable fixture data, as it creates files and copies them
 ARKE_WEB_URL=http://127.0.0.1:3000/ node web/parity-smoke.cjs
 ```
 
+Right-clicking a file, a folder or the empty part of a list opens the item or folder menu
+(open, new tab, split, terminal here, cut/copy/paste, rename, recycle, download, shelf,
+favorites, compress/extract, copy path, properties). Files drag onto folders, favorites and
+the other pane: a move, or a copy with Ctrl held or across servers. Files dropped from the
+computer upload into the folder shown, and favorites reorder by dragging them in the sidebar.
+Home shows the favorites as cards, this server and the saved connections, and the folders
+and files visited last (served by `recent_visits` from the same visit history).
+
 Common file-list shortcuts include Ctrl+L/F (location/search), Ctrl+T/W and Ctrl+Shift+T
 (new/close/reopen tab), Ctrl+Shift+D (duplicate tab), Alt+Left/Right/Up (navigation), F5,
 F2, Ctrl+A/C/X/V, Ctrl+Z/Y (undo/redo), Shift+Delete and Home/End/PageUp/PageDown.
