@@ -708,14 +708,55 @@ impl Browser {
         cx.notify();
     }
 
-    fn download(&self) {
-        if let Some(window) = web_sys::window() {
-            for path in self.selected() {
-                if let Some(encoded) = js_sys::encode_uri_component(&path).as_string() {
-                    let _ = window
-                        .open_with_url_and_target(&format!("/api/file?path={encoded}"), "_blank");
-                }
+    /// Downloads the selection: one file as itself, anything else (folders, several items) as
+    /// one zip per folder they are in, written by the server while it is sent. The browser's
+    /// download list shows how far each got and can cancel it.
+    fn download(&mut self) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let pane = &self.tabs[self.tab].panes[self.active];
+        let mut folders: Vec<(String, Vec<&Entry>)> = vec![];
+        for entry in pane
+            .listing
+            .entries
+            .iter()
+            .filter(|entry| pane.selected.contains(&entry.path))
+        {
+            let folder = parent(&entry.path);
+            match folders.iter_mut().find(|(path, _)| *path == folder) {
+                Some((_, entries)) => entries.push(entry),
+                None => folders.push((folder, vec![entry])),
             }
+        }
+        let encode = |text: &str| {
+            js_sys::encode_uri_component(text)
+                .as_string()
+                .unwrap_or_default()
+        };
+        let mut urls = vec![];
+        for (folder, entries) in folders {
+            if let [entry] = entries.as_slice()
+                && !entry.directory
+            {
+                urls.push(format!("/api/file?path={}", encode(&entry.path)));
+                continue;
+            }
+            let mut url = format!("/api/zip?folder={}", encode(&folder));
+            for entry in entries {
+                url.push_str("&name=");
+                url.push_str(&encode(&entry.name));
+            }
+            urls.push(url);
+        }
+        // Proxies in front of the server refuse much longer addresses.
+        if urls.iter().any(|url| url.len() > 8000) {
+            self.message =
+                "Too many items to download at once; download the folder they are in".into();
+            return;
+        }
+        for url in urls {
+            let _ = window.open_with_url_and_target(&url, "_blank");
         }
     }
 

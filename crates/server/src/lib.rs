@@ -18,6 +18,7 @@ mod transfer;
 mod uploads;
 mod watches;
 mod workspace;
+mod zip_download;
 
 use arke_protocol::{Request, Response};
 use axum::{
@@ -37,6 +38,7 @@ pub fn router(service: Arc<Service>, assets: &std::path::Path) -> Router {
     Router::new()
         .route("/api/rpc", post(rpc))
         .route("/api/file", get(transfer::download))
+        .route("/api/zip", get(zip_download::download))
         .route("/api/media", get(media::stream))
         .route("/api/upload", post(transfer::upload))
         .route("/api/uploads", post(uploads::open))

@@ -28,6 +28,8 @@ anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true
 percent-encoding.workspace = true
+# Folders and several items download as one zip, written as it is sent (`zip_download.rs`)
+zip.workspace = true
 tempfile.workspace = true
 futures-util = "0.3"
 # The embedded terminal's pseudo-terminals: Linux PTYs and Windows ConPTY (wezterm's; pure Rust)

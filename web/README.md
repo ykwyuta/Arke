@@ -85,7 +85,10 @@ same-origin request header. File downloads are attachments with a sandbox CSP. U
 in 8 MiB pieces (the server takes at most 32 MiB in one request), so files of any size get
 past Cloudflare's request-size limit. Pieces collect in a temporary file beside the
 destination, which appears only when all of it arrived and never replaces an existing file.
-An upload left idle for 10 minutes is dropped.
+An upload left idle for 10 minutes is dropped. A folder, or several selected items, downloads as one zip
+the server writes while sending it (`/api/zip`): nothing is kept on the server, already
+compressed formats are stored, and links and unreadable items are left out. The browser's
+download list shows its progress and cancels it.
 
 The embedded terminal runs shells **as the server's user** with that user's whole access,
 beyond the export. Everyone Access lets in can use it; start the server with `--no-terminal`
@@ -108,7 +111,7 @@ A compiled dependency alone does not make its features available remotely.
 | Directory | Native filters and eight sort columns, folder totals, image dimensions, directory watches, virtualized details/icons, shared native photo masonry and Miller columns | Entry deltas, complete grouping/column settings and the photo timeline |
 | Search | Native recursive/name/content search, export-scoped background index, indexed search, recent queries, native history ranking and live index/journal status | Remaining native search controls |
 | Operations | Native copy/move/rename/mkdir/new file/recycle/delete, batch rename, local conflict dialogs, undo/redo, drive queues, pause/cancel, full job history, ZIP creation/extraction, verification and persistent shelf | Remote conflict handling and remaining native operation controls |
-| Transfers | Local/remote uploads of files and folders in pieces, with progress and Cancel; streamed downloads; HTTP ranges for local/SFTP/WebDAV files | Directory downloads |
+| Transfers | Local/remote uploads of files and folders in pieces, with progress and Cancel; streamed downloads, folders and several items as one zip; HTTP ranges for local/SFTP/WebDAV files | — |
 | Preview | Selectable native highlighted text, Markdown, DOCX/XLSX/PPTX variants, images/embedded-JPEG RAW, paged PDF, archive listing and browser audio/video controls | Remaining native preview commands/formats, find and full-file text paging |
 | Places | Explicit local export, SFTP/WebDAV saved locations, connect/reconnect/disconnect/remove, credentials, observed SSH host-key confirmation and the trusted host-key list | Device support and remaining native connection settings |
 | Settings | Persistent theme/view preferences, favorites, sessions, named workspaces and shelf; native properties and SHA-256 | Complete native settings, localization and accessibility checks |

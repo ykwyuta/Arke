@@ -103,7 +103,7 @@ impl Browser {
                 ("recycle", "Delete", Icon::Trash, true),
             ],
             vec![
-                ("download", "Download", Icon::KfDownload, !folder || many),
+                ("download", "Download", Icon::KfDownload, true),
                 ("shelf-add", "Add to shelf", Icon::Shelf, true),
                 ("favorite", "Add to Favorites", Icon::Pin, one_folder),
                 ("compress", "Compress to ZIP", Icon::Zip, true),

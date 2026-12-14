@@ -804,7 +804,7 @@ const SAMPLE_LEN: usize = 64 * 1024;
 const MIN_SAVING_PERCENT: usize = 5;
 
 /// The entry's name ends in an extension of an already compressed format.
-fn is_precompressed(name: &str) -> bool {
+pub fn is_precompressed(name: &str) -> bool {
     let Some((_, ext)) = name.rsplit_once('.') else {
         return false;
     };

@@ -698,7 +698,10 @@ impl Browser {
                 tool(("download", index), Icon::ArrowUp, "Download")
                     .turn(std::f32::consts::PI)
                     .disabled(!active || count == 0)
-                    .on_click(cx.listener(|this, _, _, _| this.download())),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.download();
+                        cx.notify();
+                    })),
             )
             .child(bar_divider())
             .child(
