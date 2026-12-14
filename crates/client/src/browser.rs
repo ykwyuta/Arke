@@ -16,10 +16,12 @@ use gpui::{
 };
 use wasm_bindgen::prelude::*;
 
+use crate::paths::parent;
 use crate::{Client, transport::Fetch};
 
 mod chrome;
 mod context_menu;
+mod dnd;
 pub(crate) use chrome::format_size;
 mod keys;
 mod live;
@@ -133,23 +135,8 @@ struct Browser {
     terminal: Option<terminal::TerminalDock>,
     /// The right-click menu, while it is open.
     context_menu: Option<context_menu::ContextMenu>,
-}
-
-fn parent(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("remote://") {
-        let (id, relative) = rest.split_once('/').unwrap_or((rest, ""));
-        let previous = relative
-            .trim_end_matches('/')
-            .rsplit_once('/')
-            .map_or("", |(parent, _)| parent);
-        return format!("remote://{id}/{previous}");
-    }
-    path.rsplit_once('/')
-        .map_or(
-            "/",
-            |(parent, _)| if parent.is_empty() { "/" } else { parent },
-        )
-        .into()
+    /// Takes files dropped from the computer onto the page.
+    _file_drops: Option<Closure<dyn FnMut(web_sys::DragEvent)>>,
 }
 
 impl Browser {
@@ -194,6 +181,7 @@ impl Browser {
             upload_picker: Self::make_upload_picker(cx),
             terminal: None,
             context_menu: None,
+            _file_drops: Self::listen_for_file_drops(cx),
         };
         browser.add_tab(window, cx);
         browser.restore_state(window, cx);
@@ -899,6 +887,7 @@ impl Browser {
                     })
                     .child(div().flex_1()),
             )
+            .map(|row| Self::file_dnd(row, self.drag_payload(index, &item), &item, cx))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event, window, cx| {
@@ -968,6 +957,12 @@ impl Browser {
                 MouseButton::Right,
                 cx.listener(move |this, event, window, cx| {
                     this.folder_menu(index, event, window, cx);
+                }),
+            )
+            .on_drop(
+                cx.listener(move |this, dragged: &dnd::DraggedFiles, window, cx| {
+                    let destination = this.tabs[this.tab].panes[index].listing.path.clone();
+                    this.drop_files(dragged, destination, window, cx);
                 }),
             )
             .child(self.pane_bar(index, window, cx))

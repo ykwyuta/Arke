@@ -358,10 +358,12 @@ impl Browser {
                     here == *path,
                 )
                 .tooltip(tip(path.clone()))
+                .map(|row| Self::favorite_dnd(row, i, path, cx))
                 .on_click(
                     cx.listener(move |this, _, _, cx| this.navigate(target.clone(), true, cx)),
                 )
-            });
+            })
+            .collect::<Vec<_>>();
         let add_favorite = IconButton::new("favorite-add", Icon::Plus, "Add this folder")
             .size(IconButtonSize::Compact)
             .tooltip(tip("Add this folder to Favorites"))

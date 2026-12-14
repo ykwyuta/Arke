@@ -189,6 +189,7 @@ impl Browser {
                         }))
                     }),
             )
+            .map(|tile| Self::file_dnd(tile, self.drag_payload(index, &item), &item, cx))
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener({
@@ -316,8 +317,10 @@ impl Browser {
                                 .children(listing.entries.iter().enumerate().map(|(row, entry)| {
                                     let item = entry.clone();
                                     let menu_item = entry.clone();
+                                    let payload = super::dnd::DraggedFiles::one(entry);
                                     div()
                                         .id(("column-item", row))
+                                        .map(|row| Self::file_dnd(row, payload, entry, cx))
                                         .on_mouse_down(
                                             gpui::MouseButton::Right,
                                             cx.listener(move |this, event, window, cx| {
