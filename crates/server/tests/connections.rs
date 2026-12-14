@@ -30,6 +30,7 @@ fn form(url: String) -> Connect {
         password: Some(PASSWORD.into()),
         remember: false,
         allow_http: false,
+        key: None,
     }
 }
 fn connected(reply: Reply) -> Connection {

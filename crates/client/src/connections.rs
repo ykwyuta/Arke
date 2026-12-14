@@ -25,6 +25,10 @@ pub(crate) struct ConnectionPanel {
     password: Entity<TextInput>,
     allow_http: bool,
     remember: bool,
+    /// The private keys of the server's account an SFTP location can sign in with.
+    keys: Vec<String>,
+    /// The one chosen; none signs in with the password or the SSH agent.
+    key: Option<String>,
     busy: bool,
     entries: Vec<Connection>,
     pending: Option<HostKeyChallenge>,
@@ -65,6 +69,8 @@ impl ConnectionPanel {
             password,
             allow_http: false,
             remember: false,
+            keys: vec![],
+            key: None,
             busy: false,
             entries: vec![],
             pending: None,
@@ -79,7 +85,13 @@ impl ConnectionPanel {
         let remote = Rc::clone(&self.remote);
         cx.spawn(async move |this, cx| {
             let result = remote.execute(Command::Remote(RemoteCommand::List)).await;
+            let keys = remote
+                .execute(Command::Remote(RemoteCommand::SshKeys))
+                .await;
             let _ = this.update(cx, |this, cx| {
+                if let Ok(Reply::SshKeys(keys)) = keys {
+                    this.keys = keys;
+                }
                 match result {
                     Ok(Reply::Connections(entries)) => this.entries = entries,
                     Err(error) => this.message = error.message,
@@ -104,6 +116,7 @@ impl ConnectionPanel {
             password: (!password.is_empty()).then_some(password),
             allow_http: self.allow_http,
             remember: self.remember,
+            key: self.key.clone(),
         };
         self.busy = true;
         self.pending = None;
@@ -186,8 +199,43 @@ impl ConnectionPanel {
             .update(cx, |input, cx| input.set_text(entry.url.clone(), cx));
         self.username.update(cx, |input, cx| input.set_text("", cx));
         self.password.update(cx, |input, cx| input.set_text("", cx));
+        self.key.clone_from(&entry.key);
         self.pending = None;
         cx.notify();
+    }
+
+    /// The private key row: none (the password or the SSH agent) or one of the server's keys.
+    fn key_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let none = crate::sheet::choice("ssh-key-none", "Password or agent", self.key.is_none())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.key = None;
+                cx.notify();
+            }));
+        let keys = self.keys.iter().enumerate().map(|(i, name)| {
+            let chosen = name.clone();
+            crate::sheet::choice(
+                ("ssh-key", i),
+                name.clone(),
+                self.key.as_ref() == Some(name),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.key = Some(chosen.clone());
+                cx.notify();
+            }))
+        });
+        crate::sheet::sheet_row("SFTP key").child(
+            crate::sheet::row_controls()
+                .child(
+                    arke_ui::components::Segmented::new()
+                        .child(none)
+                        .children(keys),
+                )
+                .when(self.key.is_some(), |row| {
+                    row.child(crate::sheet::note(
+                        "A key in the server's ~/.ssh; the password field takes its passphrase.",
+                    ))
+                }),
+        )
     }
 
     fn saved(&self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
@@ -370,7 +418,17 @@ impl Render for ConnectionPanel {
             .child(labelled("Name", &self.label))
             .child(labelled("Address", &self.url))
             .child(labelled("User name", &self.username))
-            .child(labelled("Password", &self.password))
+            .child(labelled(
+                if self.key.is_some() {
+                    "Passphrase"
+                } else {
+                    "Password"
+                },
+                &self.password,
+            ))
+            .when(!self.keys.is_empty() || self.key.is_some(), |form| {
+                form.child(self.key_row(cx))
+            })
             .child(crate::sheet::sheet_row("").child(self.controls(cx)));
         crate::sheet::sheet(
             "connections-panel",

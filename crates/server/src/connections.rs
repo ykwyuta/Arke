@@ -79,6 +79,15 @@ impl Connections {
             transport,
             portable: Arc::new(arke_remote::mtp::NoDevices),
         });
+        // Saved locations sign in with their keys again after a restart.
+        for connection in self.entries.lock().values() {
+            if let (Some((_, path)), Ok(url)) = (
+                connection.key.as_deref().and_then(ssh_key),
+                parse(&connection.url),
+            ) {
+                hub.set_key_file(&url, Some(path));
+            }
+        }
         *slot = Some(Arc::clone(&hub));
         drop(slot);
         Ok(hub)
@@ -89,6 +98,7 @@ impl Connections {
             RemoteCommand::List => Ok(Reply::Connections(
                 self.entries.lock().values().cloned().collect(),
             )),
+            RemoteCommand::SshKeys => Ok(Reply::SshKeys(ssh_keys())),
             RemoteCommand::Connect(form) => self.connect(form),
             RemoteCommand::ConfirmKey { challenge, accept } => {
                 let key = self.pending.lock().remove(&challenge).ok_or_else(|| {
@@ -147,8 +157,21 @@ impl Connections {
             }
             url.user = Some(username);
         }
+        let key = match form.key.filter(|key| !key.is_empty()) {
+            Some(name) if url.scheme == Scheme::Sftp => {
+                Some(ssh_key(&name).ok_or_else(|| Failure::new("invalid", "No such private key"))?)
+            }
+            Some(_) => {
+                return Err(Failure::new(
+                    "invalid",
+                    "Only SFTP locations sign in with a key",
+                ));
+            }
+            None => None,
+        };
         let hub = self.hub()?;
         hub.set_insecure_allowed(&url, form.allow_http);
+        hub.set_key_file(&url, key.as_ref().map(|(_, path)| path.clone()));
         match hub.sign_in(&url, form.password, form.remember && self.state.is_some()) {
             Ok(entry) if entry.is_dir_like() => (),
             Ok(_) => {
@@ -181,6 +204,7 @@ impl Connections {
             url,
             path: format!("{PREFIX}{id}/"),
             connected: true,
+            key: key.map(|(name, _)| name),
         };
         entries.insert(id, connection.clone());
         self.save(&entries)?;
@@ -275,6 +299,55 @@ impl Drop for Connections {
     }
 }
 
+/// The server account's `~/.ssh`.
+fn ssh_dir() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| home.join(".ssh"))
+}
+
+/// The private keys in the server account's `~/.ssh`, by file name.
+fn ssh_keys() -> Vec<String> {
+    ssh_dir().map_or_else(Vec::new, |dir| keys_in(&dir))
+}
+
+/// The private key named `name` in the server account's `~/.ssh`, with its path.
+fn ssh_key(name: &str) -> Option<(String, PathBuf)> {
+    key_in(&ssh_dir()?, name)
+}
+
+/// The private keys in `dir`, by file name: the files that start as a private key does,
+/// OpenSSH's or PEM's. At most 64.
+fn keys_in(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| key_in(dir, name).is_some())
+        .take(64)
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// The private key named `name` in `dir`, with its path: only a plain file name, and only a
+/// file that starts as a private key does.
+fn key_in(dir: &Path, name: &str) -> Option<(String, PathBuf)> {
+    use std::io::Read as _;
+    if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\', '\0']) {
+        return None;
+    }
+    let path = dir.join(name);
+    if !std::fs::metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let mut head = [0u8; 64];
+    let read = std::fs::File::open(&path).ok()?.read(&mut head).ok()?;
+    let head = String::from_utf8_lossy(&head[..read]);
+    (head.starts_with("-----BEGIN ") && head.contains("PRIVATE KEY"))
+        .then(|| (name.to_owned(), path))
+}
+
 fn parse(text: &str) -> Result<RemoteUrl, Failure> {
     let url = RemoteUrl::parse_input(text)
         .ok_or_else(|| Failure::new("invalid", "Enter an SFTP or HTTP(S) WebDAV URL"))?;
@@ -301,4 +374,37 @@ pub(crate) fn remote_error(error: RemoteError) -> Failure {
 }
 fn local_error(error: std::io::Error) -> Failure {
     Failure::new("state", error.to_string())
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a failing test should stop right there")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_private_keys_in_the_folder_are_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n";
+        std::fs::write(dir.path().join("id_ed25519"), key).unwrap();
+        std::fs::write(dir.path().join("id_ed25519.pub"), "ssh-ed25519 AAAA test").unwrap();
+        std::fs::write(dir.path().join("known_hosts"), "host ssh-ed25519 AAAA").unwrap();
+        std::fs::write(
+            dir.path().join("deploy.pem"),
+            "-----BEGIN RSA PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        assert_eq!(keys_in(dir.path()), ["deploy.pem", "id_ed25519"]);
+        assert!(key_in(dir.path(), "id_ed25519").is_some());
+        for name in [
+            "id_ed25519.pub",
+            "known_hosts",
+            "sub",
+            "../id_ed25519",
+            "",
+            ".hidden",
+        ] {
+            assert!(key_in(dir.path(), name).is_none(), "{name}");
+        }
+    }
 }

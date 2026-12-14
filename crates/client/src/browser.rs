@@ -1084,11 +1084,13 @@ impl Browser {
     }
     /// The panels open over the list: settings, tools, jobs, properties, connections, conflicts.
     fn open_panels(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        // As tall as the tallest sheet (the connections'), so none spills over the files.
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .max_h(px(420.))
+            .max_h((window.bounds().size.height * 0.6).min(px(560.)))
+            .overflow_hidden()
             .when(self.panel == Some(Panel::View), |view| {
                 view.child(self.view_panel(cx))
             })

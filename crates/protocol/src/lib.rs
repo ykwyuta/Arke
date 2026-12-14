@@ -350,6 +350,8 @@ pub enum Reply {
     Image(ImagePreview),
     /// Saved connection states, with no credentials.
     Connections(Vec<Connection>),
+    /// Private key file names in the server account's `~/.ssh`.
+    SshKeys(Vec<String>),
     /// A connection was validated and can be opened.
     Connected(Connection),
     /// The observed SFTP host key must be explicitly confirmed before authentication.

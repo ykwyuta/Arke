@@ -16,6 +16,10 @@ pub struct Connect {
     pub allow_http: bool,
     /// Save credentials in the host OS credential store, never in the connection JSON.
     pub remember: bool,
+    /// SFTP: sign in with this private key of the server's account (a file name in its
+    /// `~/.ssh`, as [`RemoteCommand::SshKeys`] lists them); `password` is then its passphrase.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 impl std::fmt::Debug for Connect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -39,6 +43,9 @@ pub struct Connection {
     pub path: String,
     /// This location is enabled and has passed its latest connection check.
     pub connected: bool,
+    /// The private key it signs in with, by file name in the server account's `~/.ssh`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// The key actually observed by the native SSH implementation.
@@ -62,6 +69,9 @@ pub struct HostKeyChallenge {
 pub enum RemoteCommand {
     /// Enumerate saved locations.
     List,
+    /// The private keys of the server's account (file names in its `~/.ssh`) a location can
+    /// sign in with. The keys themselves never leave the server.
+    SshKeys,
     /// Connect or update a location, checking its root before it is saved.
     Connect(Connect),
     /// Confirm or reject the exact key held by the server; no browser-supplied key is trusted.

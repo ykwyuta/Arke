@@ -176,6 +176,9 @@ For a new or changed SSH key, compare the displayed algorithm and SHA256 fingerp
 explicitly trust it. The browser cannot submit arbitrary trusted key material. Saved locations
 can be opened, edited/reconnected, disconnected or removed. An empty password uses the
 native saved credential or SSH agent when available. Password fields are masked.
+An SFTP location can instead sign in with a private key from the server account's `~/.ssh`
+(chosen under "SFTP key"; the password field then takes its passphrase). Only the key's file
+name crosses the network, and only files that start as a private key are offered.
 
 The server stores connection labels/URLs and known hosts under the platform's Arke `web`
 state directory. Override it with `--state /private/arke-web`; keep it outside the exported
