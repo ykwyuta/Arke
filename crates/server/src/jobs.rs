@@ -418,16 +418,21 @@ fn execute(
             record.state.lock().2 = Some(undo);
             return Err(error.to_string());
         }
-        match undo_native(&undo, progress) {
-            Ok(outcome) => {
-                record.undone.store(true, Ordering::Relaxed);
-                return Ok((outcome, None));
-            }
-            Err(error) => {
-                record.state.lock().2 = Some(undo);
-                return Err(error.to_string());
-            }
+        let result = undo_native(&undo, progress);
+        // A cancelled or failed undo can have put some items back: the job keeps only the rest,
+        // and counts as undone (so it can be redone) only once nothing is left.
+        let rest = match &result {
+            Ok(OpOutcome::Done) => None,
+            _ => not_undone(&undo),
+        };
+        if rest.is_none() {
+            record.undone.store(true, Ordering::Relaxed);
         }
+        record.state.lock().2 = rest;
+        return match result {
+            Ok(outcome) => Ok((outcome, None)),
+            Err(error) => Err(error.to_string()),
+        };
     }
     let mut partial = None;
     if let Some(result) = crate::archive_ops::execute(root, &operation, progress, &mut partial) {
@@ -601,6 +606,28 @@ pub(super) fn absent(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// What of `undo` is still to do: the items still where the operation left them. `None` when
+/// none is.
+fn not_undone(undo: &Undo) -> Option<Undo> {
+    let rest = match undo {
+        Undo::PutBack(items) => Undo::PutBack(
+            items
+                .iter()
+                .filter(|item| std::fs::symlink_metadata(&item.now).is_ok())
+                .cloned()
+                .collect(),
+        ),
+        Undo::Remove(paths) => Undo::Remove(
+            paths
+                .iter()
+                .filter(|path| std::fs::symlink_metadata(path).is_ok())
+                .cloned()
+                .collect(),
+        ),
+    };
+    (!rest.is_empty()).then_some(rest)
+}
+
 #[cfg(target_os = "linux")]
 fn run_native(
     op: &FileOp,
@@ -662,5 +689,34 @@ impl Drop for Jobs {
             record.progress.cancel.store(true, Ordering::Relaxed);
         }
         self.queue.set_paused(false);
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a failing test should stop right there")]
+mod tests {
+    use super::*;
+    use arke_platform::types::PutBack;
+
+    #[test]
+    fn a_partial_undo_keeps_only_what_is_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let still = dir.path().join("still");
+        std::fs::write(&still, "x").unwrap();
+        let gone = dir.path().join("gone");
+        let back = |now: &Path| PutBack {
+            now: now.to_string_lossy().into_owned(),
+            parent: dir.path().to_path_buf(),
+            name: "old".into(),
+        };
+        assert_eq!(
+            not_undone(&Undo::PutBack(vec![back(&still), back(&gone)])),
+            Some(Undo::PutBack(vec![back(&still)]))
+        );
+        assert_eq!(
+            not_undone(&Undo::Remove(vec![gone.clone(), still.clone()])),
+            Some(Undo::Remove(vec![still]))
+        );
+        assert_eq!(not_undone(&Undo::Remove(vec![gone])), None);
     }
 }
