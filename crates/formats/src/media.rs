@@ -2,7 +2,8 @@
 //! FFmpeg, no GStreamer, no other program. The containers that carry pictures are parsed here
 //! (ISO base media: MP4, MOV, M4A, 3GP; Matroska and WebM; AVI; ASF: WMV and WMA; MPEG transport
 //! streams), and audio-only formats (MP3, FLAC, Ogg, WAV, AIFF, ADTS AAC) through Symphonia's
-//! demuxers. Only headers and indexes are read, never a frame decoded.
+//! demuxers. Only headers and indexes are read, never a frame decoded. A transport stream records
+//! no frame size: its video's sequence header (H.264 or HEVC SPS, MPEG-2) gives it (`sps.rs`).
 //!
 //! The values are those `ffprobe` gave for the preview's details before: the first video
 //! track's coded size (not a song's cover art), the length, and the bitrate as Windows gives
@@ -911,8 +912,16 @@ mod asf {
 
 /// MPEG transport streams (`.ts`, `.m2ts`, `.mts`): the length between the first and the last
 /// program clock reference. No picture size: that is in the video stream itself.
+mod sps;
+
 mod ts {
+    use super::sps::{Codec, picture_size};
     use super::{MediaProbe, Read, Seek, Src, bits_per_second};
+
+    /// How much of the file's start is read for its video's sequence header.
+    const HEAD: u64 = 1 << 20;
+    /// Most video payload gathered for a sequence header.
+    const ES_LIMIT: usize = 512 << 10;
 
     /// How far from each end clock references are looked for.
     const WINDOW: u64 = 2 << 20;
@@ -998,11 +1007,87 @@ mod ts {
         };
         // 27 MHz ticks to 100 ns units.
         let duration_100ns = ticks * 10 / 27;
+        let (width, height) = video_size(src, size, offset).unwrap_or_default();
         Some(MediaProbe {
+            width,
+            height,
             duration_100ns,
             bitrate: bits_per_second(src.len, duration_100ns),
-            ..MediaProbe::default()
         })
+    }
+
+    /// A packet's PID, whether a payload unit starts in it, and its payload.
+    fn payload(packet: &[u8]) -> Option<(u16, bool, &[u8])> {
+        if packet.first() != Some(&0x47) || packet.len() < 188 {
+            return None;
+        }
+        let pid = (u16::from(packet[1] & 0x1F) << 8) | u16::from(packet[2]);
+        let start = packet[1] & 0x40 != 0;
+        let control = (packet[3] >> 4) & 3;
+        let from = match control {
+            1 => 4,
+            3 => 5 + usize::from(packet[4]),
+            _ => return None,
+        };
+        Some((pid, start, packet.get(from..188)?))
+    }
+
+    /// A PSI section starting in `payload` (after its pointer field): its table id and body,
+    /// cut at its length (less the CRC). Sections longer than the packet are cut there.
+    fn section(payload: &[u8]) -> Option<(u8, &[u8])> {
+        let section = payload.get(1 + usize::from(*payload.first()?)..)?;
+        let len = (usize::from(*section.get(1)? & 0x0F) << 8) | usize::from(*section.get(2)?);
+        let end = (3 + len).saturating_sub(4).min(section.len());
+        Some((section[0], section.get(..end)?))
+    }
+
+    /// The first program's video stream in the file's first megabyte, and the picture size its
+    /// first sequence header gives.
+    fn video_size<R: Read + Seek>(src: &mut Src<R>, size: u64, offset: u64) -> Option<(u32, u32)> {
+        let head = src.bytes(0, HEAD.min(src.len))?;
+        let packets = || {
+            head.chunks_exact(size as usize)
+                .filter_map(|p| payload(p.get(offset as usize..)?))
+        };
+        // The program association table: the first program's map.
+        let pmt = packets()
+            .filter(|(pid, start, _)| *pid == 0 && *start)
+            .find_map(|(_, _, data)| {
+                let (0, body) = section(data)? else {
+                    return None;
+                };
+                body.get(8..)?.as_chunks::<4>().0.iter().find_map(|entry| {
+                    let program = u16::from_be_bytes([entry[0], entry[1]]);
+                    (program != 0).then(|| (u16::from(entry[2] & 0x1F) << 8) | u16::from(entry[3]))
+                })
+            })?;
+        // Its map: the first video stream the size can be read from.
+        let (video, codec) = packets()
+            .filter(|(pid, start, _)| *pid == pmt && *start)
+            .find_map(|(_, _, data)| {
+                let (2, body) = section(data)? else {
+                    return None;
+                };
+                let info = (usize::from(*body.get(10)? & 0x0F) << 8) | usize::from(*body.get(11)?);
+                let mut streams = body.get(12 + info..)?;
+                while streams.len() >= 5 {
+                    let pid = (u16::from(streams[1] & 0x1F) << 8) | u16::from(streams[2]);
+                    let es_info = (usize::from(streams[3] & 0x0F) << 8) | usize::from(streams[4]);
+                    if let Some(codec) = Codec::of_stream_type(streams[0]) {
+                        return Some((pid, codec));
+                    }
+                    streams = streams.get(5 + es_info..)?;
+                }
+                None
+            })?;
+        let mut es = Vec::new();
+        for (_, _, data) in packets().filter(|(pid, _, _)| *pid == video) {
+            es.extend_from_slice(data);
+            if es.len() >= ES_LIMIT {
+                break;
+            }
+        }
+        picture_size(codec, &es)
     }
 }
 
@@ -1160,6 +1245,65 @@ mod tests {
     fn run(bytes: Vec<u8>, extension: &str) -> Option<MediaProbe> {
         let len = bytes.len() as u64;
         probe_source(Cursor::new(bytes), len, Some(extension))
+    }
+
+    /// A 188-byte TS packet on `pid`: `pcr` (27 MHz) in an adaptation field, then `payload`,
+    /// padded with stuffing.
+    fn ts_packet(pid: u16, start: bool, pcr: Option<u64>, payload: &[u8]) -> Vec<u8> {
+        let mut p = vec![
+            0x47,
+            (u8::from(start) << 6) | (pid >> 8) as u8,
+            pid as u8,
+            0x30,
+        ];
+        let room = 184 - payload.len();
+        let mut field = vec![0_u8; room - 1];
+        let mut stuffing = 1;
+        if let (Some(pcr), true) = (pcr, room >= 8) {
+            stuffing = 7;
+            let (base, ext) = (pcr / 300, pcr % 300);
+            field[0] = 0x10;
+            field[1..7].copy_from_slice(&[
+                (base >> 25) as u8,
+                (base >> 17) as u8,
+                (base >> 9) as u8,
+                (base >> 1) as u8,
+                ((base & 1) << 7) as u8 | 0x7E | (ext >> 8) as u8,
+                ext as u8,
+            ]);
+        }
+        let len = field.len();
+        field[stuffing.min(len)..].fill(0xFF);
+        p.push((room - 1) as u8);
+        p.extend(field);
+        p.extend_from_slice(payload);
+        p
+    }
+
+    #[test]
+    fn ts_gives_its_video_size_from_the_sps() {
+        // PAT: program 1 on PID 0x100. PMT: an H.264 stream on PID 0x101. CRCs aren't checked.
+        let pat = [
+            0, 0x00, 0xB0, 13, 0, 1, 0xC1, 0, 0, 0, 1, 0xE1, 0x00, 0, 0, 0, 0,
+        ];
+        let pmt = [
+            0, 0x02, 0xB0, 18, 0, 1, 0xC1, 0, 0, 0xE1, 0x01, 0xF0, 0, 0x1B, 0xE1, 0x01, 0xF0, 0, 0,
+            0, 0, 0,
+        ];
+        let mut sps = vec![0, 0, 1, 0xE0, 0, 0, 0x80, 0, 0, 0, 0, 0, 1];
+        let hex = "6764001facd9405005bb011000000300100000030320f1831960";
+        sps.extend(
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()),
+        );
+        let mut ts = ts_packet(0, true, None, &pat);
+        ts.extend(ts_packet(0x100, true, None, &pmt));
+        ts.extend(ts_packet(0x101, true, Some(0), &sps));
+        ts.extend(ts_packet(0x101, false, Some(27_000_000), &[]));
+        let probe = run(ts, "ts").unwrap();
+        assert_eq!((probe.width, probe.height), (1280, 720));
+        assert_eq!(probe.duration_100ns, 10_000_000);
     }
 
     fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
