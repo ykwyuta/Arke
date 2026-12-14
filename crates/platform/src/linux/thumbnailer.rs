@@ -11,11 +11,11 @@
 //! (a newer thumbnailer, a download that was still going on). Other programs' failures aren't
 //! believed: their thumbnailers may not be the ones installed now.
 //!
-//! The processes run here (`run`) also serve poppler's and ffprobe's (`pdf.rs`, `ffprobe.rs`).
+//! The processes run here (`run`) are the desktop's thumbnailers and Arke's own video host.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
@@ -28,7 +28,7 @@ use arke_core::thumbs::{Thumbnail, decode_thumbnail};
 
 use super::mime::{self, MimeDb};
 
-/// Longest a thumbnailer (or poppler, or ffprobe) may run: as long as Windows' thumbnail host
+/// Longest a thumbnailer may run: as long as Windows' thumbnail host
 /// waits, where a cold frame of a large 8K video takes a few seconds.
 pub(super) const TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -544,7 +544,7 @@ impl Thumbnailers {
                 super::apps::find_program(program).is_some()
             });
             // Least important: only for videos no desktop thumbnailer is installed for.
-            if let Some(host) = super::ffprobe::video_host().and_then(video_host_thumbnailer) {
+            if let Some(host) = super::media::video_host().and_then(video_host_thumbnailer) {
                 all.0.push(host);
             }
             for thumbnailer in &mut all.0 {
@@ -604,43 +604,27 @@ fn video_host_thumbnailer(host: &Path) -> Option<Thumbnailer> {
 /// How a program run with a time limit ended.
 #[derive(Debug)]
 pub(super) enum Ran {
-    /// It exited: whether it said it succeeded, and what it wrote to its output (when kept).
-    Exited { success: bool, stdout: Vec<u8> },
+    /// It exited: whether it said it succeeded.
+    Exited { success: bool },
     /// It ran past the limit and was ended, with whatever it started.
     TimedOut,
     /// It couldn't be started (not installed, most likely).
     NotStarted(std::io::Error),
 }
 
-/// Runs `command` reading nothing, its output kept with `capture` (else dropped, as its errors
-/// are), in a process group of its own that is killed whole past `limit`. Waits for it:
-/// background threads only.
-pub(super) fn run(mut command: Command, limit: Duration, capture: bool) -> Ran {
+/// Runs `command` reading nothing and its output dropped, in a process group of its own that is
+/// killed whole past `limit`. Waits for it: background threads only.
+pub(super) fn run(mut command: Command, limit: Duration) -> Ran {
     use std::os::unix::process::CommandExt as _;
     command
         .stdin(Stdio::null())
-        .stdout(if capture {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => return Ran::NotStarted(err),
     };
-    // Read on a thread of its own, so a full pipe never holds the program up.
-    let reader = child.stdout.take().map(|mut out| {
-        std::thread::Builder::new()
-            .name("program-output".into())
-            .stack_size(64 * 1024)
-            .spawn(move || {
-                let mut bytes = Vec::new();
-                let _ = out.read_to_end(&mut bytes);
-                bytes
-            })
-    });
     let deadline = Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
@@ -653,14 +637,9 @@ pub(super) fn run(mut command: Command, limit: Duration, capture: bool) -> Ran {
         kill_group(&child);
         let _ = child.wait();
     }
-    let stdout = match reader {
-        Some(Ok(handle)) => handle.join().unwrap_or_default(),
-        _ => Vec::new(),
-    };
     match status {
         Some(status) => Ran::Exited {
             success: status.success(),
-            stdout,
         },
         None => Ran::TimedOut,
     }
@@ -674,39 +653,6 @@ fn kill_group(child: &Child) {
     // SAFETY: `pid` is the child's, not waited for yet (so not reused), and leads the process
     // group it was started in; a signal to it touches no memory of ours.
     unsafe { libc::killpg(pid, libc::SIGKILL) };
-}
-
-/// A folder of Arke's own for a program's output, removed with what is in it when dropped.
-pub(super) struct Scratch(PathBuf);
-
-impl Scratch {
-    /// A new, empty one in the temporary folder, that only the user may read.
-    pub(super) fn new() -> std::io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("arke-thumb-{}-{n}", std::process::id()));
-        let make = || std::fs::DirBuilder::new().mode(0o700).create(&dir);
-        match make() {
-            // Left by an Arke that had the same process id and ended mid-way.
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                std::fs::remove_dir_all(&dir)?;
-                make()?;
-            }
-            other => other?,
-        }
-        Ok(Self(dir))
-    }
-
-    /// Where it is.
-    pub(super) fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 // ─── Thumbnails
@@ -820,7 +766,7 @@ fn make(thumbnailer: &Thumbnailer, path: &Path, source: &Source, side: u32) -> M
         .args(args)
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DISPLAY");
-    match run(started, TIMEOUT, false) {
+    match run(started, TIMEOUT) {
         Ran::Exited { success: true, .. } => {}
         Ran::Exited { .. } => return Made::Failed,
         Ran::TimedOut => {
@@ -1265,29 +1211,25 @@ MimeType=video/mp4;video/x-matroska;application/ogg;
 
     #[test]
     fn programs_past_their_time_are_ended() {
-        let mut echo = Command::new("sh");
-        echo.args(["-c", "printf hello"]);
-        match run(echo, TIMEOUT, true) {
-            Ran::Exited { success, stdout } => {
-                assert!(success);
-                assert_eq!(stdout, b"hello");
-            }
-            other => panic!("{other:?}"),
-        }
+        let mut ok = Command::new("sh");
+        ok.args(["-c", "exit 0"]);
+        assert!(matches!(run(ok, TIMEOUT), Ran::Exited { success: true }));
+        let mut failing = Command::new("sh");
+        failing.args(["-c", "exit 3"]);
+        assert!(matches!(
+            run(failing, TIMEOUT),
+            Ran::Exited { success: false }
+        ));
         let mut slow = Command::new("sh");
         slow.args(["-c", "sleep 5"]);
         let started = Instant::now();
         assert!(matches!(
-            run(slow, Duration::from_millis(100), false),
+            run(slow, Duration::from_millis(100)),
             Ran::TimedOut
         ));
         assert!(started.elapsed() < Duration::from_secs(4));
         assert!(matches!(
-            run(
-                Command::new("/no/such/program"),
-                Duration::from_secs(1),
-                false
-            ),
+            run(Command::new("/no/such/program"), Duration::from_secs(1)),
             Ran::NotStarted(_)
         ));
     }

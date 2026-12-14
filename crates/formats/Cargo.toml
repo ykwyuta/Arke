@@ -15,8 +15,16 @@ pulldown-cmark.workspace = true
 quick-xml.workspace = true
 thiserror.workspace = true
 zip.workspace = true
+# Audio files' length (`media.rs`): Symphonia's demuxers, pure Rust (MPL-2.0), headers only
+symphonia = { workspace = true, optional = true }
+# PDF pages (`pdf.rs`): hayro, a PDF rasterizer in pure Rust (MIT/Apache-2.0)
+hayro = { workspace = true, optional = true }
 
 [features]
+# Videos' and audio files' details in pure Rust (`media`), instead of FFmpeg's `ffprobe`
+media = ["dep:symphonia"]
+# PDF pages rendered in pure Rust (`pdf`), instead of poppler's `pdftoppm`
+pdf = ["dep:hayro"]
 # Office package fixtures (`office::fixtures`) for the app's tests
 test-support = []
 

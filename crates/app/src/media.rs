@@ -1157,7 +1157,7 @@ impl MediaStore {
             Loader::new("pdf-thumbnail", 2, move |key: &MediaKey| {
                 let mut unavailable = false;
                 let thumb = thumb_cache().load(&key.thumb_key(), || {
-                    // As a video's: a thumbnailer or poppler reads the file, in its disk's turn.
+                    // As a video's: a thumbnailer or the renderer reads the file, in its disk's turn.
                     #[cfg(not(windows))]
                     let turn = turns.turn(&key.path);
                     #[cfg(not(windows))]

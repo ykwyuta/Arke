@@ -809,7 +809,7 @@ impl Shell for SystemShell {
         Ok(arke_platform::linux::thumbnailer::thumbnail(path, max_side).picture())
     }
 
-    /// The desktop's PDF thumbnailer's, else the first page from poppler's tools (`pdf.rs`).
+    /// The desktop's PDF thumbnailer's, else the first page rendered in pure Rust (`pdf.rs`).
     fn pdf_thumbnail(
         &self,
         path: &Path,
@@ -819,7 +819,7 @@ impl Shell for SystemShell {
         Ok(arke_platform::linux::pdf::thumbnail(path, max_side))
     }
 
-    /// With poppler's `pdftoppm` when it is installed (`pdf.rs`); unsupported without it.
+    /// Rendered in pure Rust (`pdf.rs`, hayro): nothing needs to be installed.
     fn render_pdf(
         &self,
         path: &Path,
@@ -830,13 +830,13 @@ impl Shell for SystemShell {
         arke_platform::linux::pdf::render_page(path, page, max).map_err(ShellError::from)
     }
 
-    /// From FFmpeg's `ffprobe` when it is installed (`ffprobe.rs`); nothing known without it.
+    /// Read in pure Rust (`arke_platform::linux::media`): no FFmpeg or GStreamer needed.
     fn media_details(
         &self,
         path: &Path,
     ) -> Result<Option<arke_core::media_info::MediaDetails>, ShellError> {
         debug_assert!(!arke_core::fs::is_ui_thread());
-        Ok(arke_platform::linux::ffprobe::media_details(path))
+        Ok(arke_platform::linux::media::media_details(path))
     }
 
     /// In `arke-video-host`, GStreamer's player in a process of its own (`video_host.rs`), when

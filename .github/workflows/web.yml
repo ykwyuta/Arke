@@ -22,8 +22,6 @@ jobs:
       - run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - run: cargo clippy --locked --profile web-dev -p arke-server -p arke-protocol -p arke-types --all-targets -- -D warnings
       - run: cargo test --locked --profile web-dev -p arke-protocol -p arke-client -p arke-server -- --nocapture
         timeout-minutes: 8
@@ -34,6 +32,7 @@ jobs:
       - run: cargo test --locked --profile web-dev -p arke-formats --lib office::tests
       - run: cargo test --locked --profile web-dev -p arke-formats --lib raw::tests
       - run: cargo test --locked --profile web-dev -p arke-formats --lib markdown::tests
+      - run: "cargo test --locked --profile web-dev -p arke-formats --features media,pdf --lib -- media::tests pdf::tests"
       - run: cargo test --locked --profile web-dev -p arke-core --lib checksum::tests
       - run: "cargo test --locked --profile web-dev -p arke-platform -p arke-server --lib conflicts::"
       - run: "cargo test --locked --profile web-dev -p arke-platform -p arke-server --lib queue::"

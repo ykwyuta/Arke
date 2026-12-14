@@ -21,7 +21,11 @@ pub mod epub;
 pub mod exif;
 pub mod highlight;
 pub mod markdown;
+#[cfg(feature = "media")]
+pub mod media;
 pub mod office;
+#[cfg(feature = "pdf")]
+pub mod pdf;
 pub mod photo_header;
 pub mod raw;
 pub mod text;

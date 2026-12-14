@@ -3,8 +3,6 @@
 //! - With no arguments, it plays the videos Arke's Quick Look asks for with GStreamer (#37),
 //!   speaking `arke_video`'s protocol on its input and output (`player.rs`). Arke starts it and
 //!   ends it (`crates/app/src/video_host.rs`).
-//! - `--details <file>` prints a video's details (frame size, length, bitrate) as `ffprobe`'s JSON
-//!   would give them, for Arke's preview where `ffprobe` isn't installed (`details.rs`).
 //! - `--thumbnail <file> <out.png> <size>` writes a frame of a video as a PNG, as a desktop
 //!   thumbnailer would, for Arke's thumbnails where the desktop has no video thumbnailer
 //!   (`thumbnail.rs`).
@@ -22,8 +20,6 @@
     expect(clippy::unwrap_used, reason = "a failing test should stop right there")
 )]
 
-#[cfg(target_os = "linux")]
-mod details;
 #[cfg(target_os = "linux")]
 mod hardware;
 #[cfg(target_os = "linux")]
@@ -62,7 +58,6 @@ fn linux() -> ExitCode {
             arke_video::host::serve::<player::GstPlayer>(IDLE, arke_video::host::stdout());
             ExitCode::SUCCESS
         }
-        Some("--details") if rest.len() == 1 => details::run(std::path::Path::new(&rest[0])),
         Some("--thumbnail") if rest.len() == 3 => {
             let size = rest[2].to_str().and_then(|s| s.parse().ok()).unwrap_or(256);
             thumbnail::run(
@@ -72,7 +67,7 @@ fn linux() -> ExitCode {
             )
         }
         _ => {
-            say("usage: arke-video-host [--details <file> | --thumbnail <file> <out.png> <size>]");
+            say("usage: arke-video-host [--thumbnail <file> <out.png> <size>]");
             ExitCode::from(2)
         }
     }

@@ -26,6 +26,9 @@ tempfile = { workspace = true, optional = true }
 
 # The C library: local time and disk space (`linux/time.rs`, `linux/mounts.rs`)
 [target.'cfg(target_os = "linux")'.dependencies]
+# In pure Rust: videos' and audio files' details (`linux/media.rs`), without FFmpeg's `ffprobe`,
+# and PDF pages (`linux/pdf.rs`), without poppler's tools
+arke-formats = { workspace = true, features = ["media", "pdf"] }
 libc.workspace = true
 # Names and archive entries in the locale's legacy character set (`linux/system.rs`)
 encoding_rs.workspace = true

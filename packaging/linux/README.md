@@ -99,8 +99,9 @@ out, so the .rpm also recommends `gstreamer1-plugins-bad-free` (AV1, and the H.2
 `gstreamer1-plugin-openh264`, from the `fedora-cisco-openh264` repository Fedora enables by
 default (RPM Fusion's `gstreamer1-libav` has H.264 too). It recommends openSUSE's
 `gstreamer-plugins-*` under their own names as well. The log names what a video lacks. The host
-also reads videos' details where `ffprobe` isn't installed, and makes their thumbnails where the
-desktop has no video thumbnailer.
+also makes videos' thumbnails where the desktop has no video thumbnailer. Videos' and audio
+files' details (size, length, bitrate) and PDF pages need nothing installed: Arke reads them in
+pure Rust, without FFmpeg or poppler.
 
 ## Updates
 

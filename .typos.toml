@@ -30,6 +30,10 @@ thumbnailers = "thumbnailers"
 Thumbnailers = "Thumbnailers"
 # msghdr's msg_controllen (sendmsg/recvmsg ancillary data, the video host's frames)
 controllen = "controllen"
+# MP4 (ISO base media) box types read for videos' details: the track box and the track
+# fragment run (`crates/formats/src/media.rs`)
+trak = "trak"
+trun = "trun"
 
 [default.extend-identifiers]
 # "PNGs" is split as PN + Gs
