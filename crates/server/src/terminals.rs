@@ -75,7 +75,9 @@ pub(crate) struct Session {
     pub(crate) id: u64,
     path: String,
     shell: String,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    /// The terminal; taken (and closed) on Windows once the shell has ended, see
+    /// [`spawn_exit_watch`].
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     input: flume::Sender<Vec<u8>>,
     pub(crate) output: Mutex<Output>,
@@ -106,7 +108,9 @@ impl Session {
 
     /// The browser's terminal size changed.
     pub(crate) fn resize(&self, cols: u16, rows: u16) {
-        let _ = self.master.lock().resize(size(cols, rows));
+        if let Some(master) = self.master.lock().as_ref() {
+            let _ = master.resize(size(cols, rows));
+        }
     }
 
     /// A browser attached ([`Attachment`] detaches it when dropped).
@@ -283,7 +287,7 @@ impl Terminals {
             shell: program
                 .file_stem()
                 .map_or_else(|| "shell".into(), |s| s.to_string_lossy().into_owned()),
-            master: Mutex::new(pair.master),
+            master: Mutex::new(Some(pair.master)),
             child: Mutex::new(child),
             input,
             output: Mutex::default(),
@@ -294,6 +298,8 @@ impl Terminals {
         let info = session.info();
         spawn_writer(writer, inputs, id);
         spawn_reader(reader, Arc::downgrade(&session));
+        #[cfg(windows)]
+        spawn_exit_watch(Arc::downgrade(&session));
         inner.sessions.lock().insert(id, session);
         Ok(info)
     }
@@ -355,6 +361,34 @@ fn spawn_writer(
                     .is_err()
                 {
                     break;
+                }
+            }
+        });
+}
+
+/// Windows: closes the pseudoconsole once the shell has ended. ConPTY keeps its output pipe open
+/// after the shell exits, until the pseudoconsole is closed (microsoft/terminal#4564), so the
+/// reader would never see the end, and an ended shell would look alive. Dropping the master
+/// closes it (`ClosePseudoConsole`); the reader then reads what is left and stops.
+#[cfg(windows)]
+fn spawn_exit_watch(session: Weak<Session>) {
+    let _ = std::thread::Builder::new()
+        .name("terminal-exit".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                let Some(session) = session.upgrade() else {
+                    return;
+                };
+                if session.output.lock().exited {
+                    return;
+                }
+                // Polled, as the reader does, so `close` never waits behind this lock.
+                let status = session.child.lock().try_wait();
+                if !matches!(status, Ok(None)) {
+                    let master = session.master.lock().take();
+                    drop(master);
+                    return;
                 }
             }
         });
