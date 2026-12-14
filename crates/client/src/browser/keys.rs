@@ -31,12 +31,12 @@ impl Browser {
                 "w" => self.close_tab(self.tab, window, cx),
                 "d" if modifiers.shift => self.duplicate_tab(window, cx),
                 "tab" => {
-                    self.tab = if modifiers.shift {
+                    let next = if modifiers.shift {
                         (self.tab + self.tabs.len() - 1) % self.tabs.len()
                     } else {
                         (self.tab + 1) % self.tabs.len()
                     };
-                    self.active = 0;
+                    self.switch_tab(next, cx);
                 }
                 _ => return false,
             }

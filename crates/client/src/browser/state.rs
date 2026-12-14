@@ -134,6 +134,17 @@ impl Browser {
         window.focus(&self.focus, cx);
         cx.notify();
     }
+    /// Shows tab `index`, listing again what view settings changed since it was shown.
+    pub(super) fn switch_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.tab = index;
+        self.active = 0;
+        for pane in 0..2 {
+            if self.tabs[index].panes[pane].stale {
+                self.load(index, pane, cx);
+            }
+        }
+        cx.notify();
+    }
     pub(super) fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.len() <= 1 {
             return;
@@ -197,6 +208,13 @@ impl Browser {
         cx.notify();
     }
     pub(super) fn change_view(&mut self, cx: &mut Context<Self>) {
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            if index != self.tab {
+                for pane in &mut tab.panes {
+                    pane.stale = true;
+                }
+            }
+        }
         for pane in 0..2 {
             self.load(self.tab, pane, cx);
         }

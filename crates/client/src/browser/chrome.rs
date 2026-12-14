@@ -311,11 +311,7 @@ impl Browser {
                     self.folder_name(&tab.panes[0].listing.path),
                     active,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tab = i;
-                    this.active = 0;
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(i, cx)))
                 .when(self.tabs.len() > 1, |row| {
                     row.child(
                         IconButton::new(("side-tab-close", i), Icon::Close, "Close tab")

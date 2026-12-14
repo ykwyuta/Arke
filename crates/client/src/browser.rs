@@ -77,6 +77,8 @@ struct Pane {
     search_input: Entity<TextInput>,
     /// The path bar shows the path box instead of the folders.
     editing_path: bool,
+    /// Listed with view settings since changed: loaded again when its tab is shown.
+    stale: bool,
 }
 
 struct Tab {
@@ -289,6 +291,7 @@ impl Browser {
                 path_input,
                 search_input,
                 editing_path: false,
+                stale: false,
             }
         });
         self.tabs.push(Tab {
@@ -338,6 +341,7 @@ impl Browser {
     fn load(&mut self, tab: usize, pane: usize, cx: &mut Context<Self>) {
         self.load_generation += 1;
         let state = &mut self.tabs[tab].panes[pane];
+        state.stale = false;
         state.generation = self.load_generation;
         let generation = state.generation;
         if state.listing.path == HOME {
