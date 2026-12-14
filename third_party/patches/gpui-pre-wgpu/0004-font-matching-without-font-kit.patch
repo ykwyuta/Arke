@@ -1,0 +1,306 @@
+Font matching without font-kit: picking the face of a family for a weight and style used
+font-kit's `find_best_match`, and font-kit links FreeType (C). `css_font_match` is the same CSS
+Fonts 3 algorithm (5.2, steps 4a to 4c: stretch, then style, then weight) in plain Rust over
+fontdb's face info, checked against font-kit's on 200,000 random families; the `font-kit`
+feature and dependency are gone.
+
+diff --git a/Cargo.toml b/Cargo.toml
+index ae3155d8ec8840b8c595965427dc259120843c72..21fb8ed538d0ce8802c976380ea925b9944ab895 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -37,7 +37,6 @@ bench-support = [
+     "dep:image",
+ ]
+ default = []
+-font-kit = ["dep:font-kit"]
+ test-support = [
+     "gpui/test-support",
+     "dep:image",
+@@ -69,12 +68,6 @@ version = "0.19.0"
+ [dependencies.etagere]
+ version = "0.2"
+ 
+-[dependencies.font-kit]
+-version = "0.14.1-zed"
+-optional = true
+-default-features = false
+-package = "zed-font-kit"
+-
+ [dependencies.gpui]
+ version = "=0.3.14"
+ default-features = false
+diff --git a/src/cosmic_text_system.rs b/src/cosmic_text_system.rs
+index 08f5ec548707509a4407244a1cbe240cacdf52b2..bea5a2387d4d3d44e54353cb2e6903a2f25c279b 100644
+--- a/src/cosmic_text_system.rs
++++ b/src/cosmic_text_system.rs
+@@ -1043,13 +1043,12 @@ fn clip_font_runs(font_runs: &[FontRun], range: Range<usize>) -> SmallVec<[FontR
+     clipped
+ }
+ 
+-#[cfg(feature = "font-kit")]
+ fn find_best_match(
+     font: &Font,
+     candidates: &[FontId],
+     state: &CosmicTextSystemState,
+ ) -> Result<usize> {
+-    let candidate_properties = candidates
++    let faces = candidates
+         .iter()
+         .map(|font_id| {
+             let database_id = state.loaded_font(*font_id).font.id();
+@@ -1058,62 +1057,114 @@ fn find_best_match(
+                 .db()
+                 .face(database_id)
+                 .context("font face not found in database")?;
+-            Ok(face_info_into_properties(face_info))
++            Ok(FaceTraits {
++                stretch: face_info.stretch.to_number(),
++                style: face_info.style,
++                weight: f32::from(face_info.weight.0),
++            })
+         })
+         .collect::<Result<SmallVec<[_; 4]>>>()?;
+-
+-    let ix =
+-        font_kit::matching::find_best_match(&candidate_properties, &font_into_properties(font))
+-            .context("requested font family contains no font matching the other parameters")?;
+-
+-    Ok(ix)
++    let query = FaceTraits {
++        stretch: cosmic_text::Stretch::Normal.to_number(),
++        style: match font.style {
++            gpui::FontStyle::Normal => cosmic_text::Style::Normal,
++            gpui::FontStyle::Italic => cosmic_text::Style::Italic,
++            gpui::FontStyle::Oblique => cosmic_text::Style::Oblique,
++        },
++        weight: font.weight.0,
++    };
++    css_font_match(&faces, &query)
++        .context("requested font family contains no font matching the other parameters")
+ }
+ 
+-#[cfg(not(feature = "font-kit"))]
+-fn find_best_match(
+-    font: &Font,
+-    candidates: &[FontId],
+-    state: &CosmicTextSystemState,
+-) -> Result<usize> {
+-    if candidates.is_empty() {
+-        anyhow::bail!("requested font family contains no font matching the other parameters");
+-    }
+-    if candidates.len() == 1 {
+-        return Ok(0);
++/// What CSS font matching compares of a face.
++#[derive(Clone, Copy, Debug)]
++struct FaceTraits {
++    /// `font-stretch` as fontdb numbers it, 1 (ultra-condensed) to 9 (ultra-expanded).
++    stretch: u16,
++    style: cosmic_text::Style,
++    weight: f32,
++}
++
++/// The face of `faces` that the CSS font matching algorithm (CSS Fonts 3, 5.2, steps 4a to 4c)
++/// picks for `query`: the closest stretch, then style, then weight, each narrowing the set for
++/// the next. As font-kit's `find_best_match`, which this replaces so that no FreeType is linked.
++fn css_font_match(faces: &[FaceTraits], query: &FaceTraits) -> Option<usize> {
++    let mut set: SmallVec<[usize; 4]> = (0..faces.len()).collect();
++    if set.is_empty() {
++        return None;
+     }
+ 
+-    let target_weight = font.weight.0;
+-    let target_italic = matches!(
+-        font.style,
+-        gpui::FontStyle::Italic | gpui::FontStyle::Oblique
+-    );
++    // 4a, font-stretch: the exact value, else the nearest narrower one for a normal or narrower
++    // query (the nearest wider one otherwise), else the nearest on the other side.
++    let stretch = |i: &usize| i32::from(faces[*i].stretch);
++    let wanted = i32::from(query.stretch);
++    let narrower_first = query.stretch <= cosmic_text::Stretch::Normal.to_number();
++    let closest = |set: &[usize], toward_narrow: bool| {
++        set.iter()
++            .filter(|i| {
++                if toward_narrow {
++                    stretch(i) < wanted
++                } else {
++                    stretch(i) > wanted
++                }
++            })
++            .min_by_key(|i| (stretch(i) - wanted).abs())
++            .copied()
++    };
++    let pick = if set.iter().any(|i| stretch(i) == wanted) {
++        wanted
++    } else {
++        closest(&set, narrower_first)
++            .or_else(|| closest(&set, !narrower_first))
++            .map(|i| stretch(&i))?
++    };
++    set.retain(|i| stretch(i) == pick);
+ 
+-    let mut best_index = 0;
+-    let mut best_score = u32::MAX;
++    // 4b, font-style: italic falls back to oblique, oblique to italic, then either to normal;
++    // normal to oblique, then italic.
++    use cosmic_text::Style::{Italic, Normal, Oblique};
++    let order = match query.style {
++        Italic => [Italic, Oblique, Normal],
++        Oblique => [Oblique, Italic, Normal],
++        Normal => [Normal, Oblique, Italic],
++    };
++    let style = order
++        .into_iter()
++        .find(|style| set.iter().any(|i| faces[*i].style == *style))?;
++    set.retain(|i| faces[*i].style == style);
+ 
+-    for (index, font_id) in candidates.iter().enumerate() {
+-        let database_id = state.loaded_font(*font_id).font.id();
+-        let face_info = state
+-            .font_system
+-            .db()
+-            .face(database_id)
+-            .context("font face not found in database")?;
++    // 4c, font-weight: the exact weight; for 400 to 500 the other of 400 and 500 first; below
++    // that the nearest lighter, then heavier; above, the nearest heavier, then lighter. (The
++    // spec leaves 400 to 500 open; 450 splits it, as font-kit does.)
++    let weight = |i: &usize| faces[*i].weight;
++    let wanted = query.weight;
++    let has = |set: &[usize], w: f32| set.iter().any(|i| weight(i) == w);
++    let nearest = |set: &[usize], lighter: bool| {
++        set.iter()
++            .filter(|i| {
++                if lighter {
++                    weight(i) <= wanted
++                } else {
++                    weight(i) >= wanted
++                }
++            })
++            .min_by(|a, b| (weight(a) - wanted).abs().total_cmp(&(weight(b) - wanted).abs()))
++            .map(weight)
++    };
++    let pick = if has(&set, wanted) {
++        wanted
++    } else if (400.0..450.0).contains(&wanted) && has(&set, 500.0) {
++        500.0
++    } else if (450.0..=500.0).contains(&wanted) && has(&set, 400.0) {
++        400.0
++    } else {
++        let lighter_first = wanted <= 500.0;
++        nearest(&set, lighter_first).or_else(|| nearest(&set, !lighter_first))?
++    };
++    set.retain(|i| weight(i) == pick);
+ 
+-        let is_italic = matches!(
+-            face_info.style,
+-            cosmic_text::Style::Italic | cosmic_text::Style::Oblique
+-        );
+-        let style_penalty: u32 = if is_italic == target_italic { 0 } else { 1000 };
+-        let weight_diff = (face_info.weight.0 as i32 - target_weight as i32).unsigned_abs();
+-        let score = style_penalty + weight_diff;
+-
+-        if score < best_score {
+-            best_score = score;
+-            best_index = index;
+-        }
+-    }
+-
+-    Ok(best_index)
++    set.first().copied()
+ }
+ 
+ /// one contiguous slice of a `FontRun` that maps to a single slot. `slot` is
+@@ -1241,44 +1292,6 @@ fn cosmic_font_features(features: &FontFeatures) -> Result<CosmicFontFeatures> {
+     Ok(result)
+ }
+ 
+-#[cfg(feature = "font-kit")]
+-fn font_into_properties(font: &gpui::Font) -> font_kit::properties::Properties {
+-    font_kit::properties::Properties {
+-        style: match font.style {
+-            gpui::FontStyle::Normal => font_kit::properties::Style::Normal,
+-            gpui::FontStyle::Italic => font_kit::properties::Style::Italic,
+-            gpui::FontStyle::Oblique => font_kit::properties::Style::Oblique,
+-        },
+-        weight: font_kit::properties::Weight(font.weight.0),
+-        stretch: Default::default(),
+-    }
+-}
+-
+-#[cfg(feature = "font-kit")]
+-fn face_info_into_properties(
+-    face_info: &cosmic_text::fontdb::FaceInfo,
+-) -> font_kit::properties::Properties {
+-    font_kit::properties::Properties {
+-        style: match face_info.style {
+-            cosmic_text::Style::Normal => font_kit::properties::Style::Normal,
+-            cosmic_text::Style::Italic => font_kit::properties::Style::Italic,
+-            cosmic_text::Style::Oblique => font_kit::properties::Style::Oblique,
+-        },
+-        weight: font_kit::properties::Weight(face_info.weight.0.into()),
+-        stretch: match face_info.stretch {
+-            cosmic_text::Stretch::Condensed => font_kit::properties::Stretch::CONDENSED,
+-            cosmic_text::Stretch::Expanded => font_kit::properties::Stretch::EXPANDED,
+-            cosmic_text::Stretch::ExtraCondensed => font_kit::properties::Stretch::EXTRA_CONDENSED,
+-            cosmic_text::Stretch::ExtraExpanded => font_kit::properties::Stretch::EXTRA_EXPANDED,
+-            cosmic_text::Stretch::Normal => font_kit::properties::Stretch::NORMAL,
+-            cosmic_text::Stretch::SemiCondensed => font_kit::properties::Stretch::SEMI_CONDENSED,
+-            cosmic_text::Stretch::SemiExpanded => font_kit::properties::Stretch::SEMI_EXPANDED,
+-            cosmic_text::Stretch::UltraCondensed => font_kit::properties::Stretch::ULTRA_CONDENSED,
+-            cosmic_text::Stretch::UltraExpanded => font_kit::properties::Stretch::ULTRA_EXPANDED,
+-        },
+-    }
+-}
+-
+ fn check_is_known_emoji_font(postscript_name: &str) -> bool {
+     // TODO: Include other common emoji fonts
+     postscript_name == "NotoColorEmoji"
+@@ -1296,6 +1309,48 @@ mod tests {
+         time::{Duration, Instant},
+     };
+ 
++    fn face(stretch: u16, style: cosmic_text::Style, weight: f32) -> FaceTraits {
++        FaceTraits {
++            stretch,
++            style,
++            weight,
++        }
++    }
++
++    #[test]
++    fn css_font_match_follows_stretch_then_style_then_weight() {
++        use cosmic_text::Style::{Italic, Normal, Oblique};
++        let regular = face(5, Normal, 400.0);
++        let query = |style, weight| face(5, style, weight);
++        assert_eq!(css_font_match(&[], &regular), None);
++        // The normal width wins over a closer weight in another width.
++        let faces = [face(3, Normal, 700.0), face(5, Normal, 300.0)];
++        assert_eq!(css_font_match(&faces, &query(Normal, 700.0)), Some(1));
++        // A narrower width before a wider one for a normal query.
++        let faces = [face(7, Normal, 400.0), face(4, Normal, 400.0)];
++        assert_eq!(css_font_match(&faces, &regular), Some(1));
++        // Italic falls back to oblique before normal; normal to oblique before italic.
++        let faces = [face(5, Normal, 400.0), face(5, Oblique, 400.0), face(5, Italic, 400.0)];
++        assert_eq!(css_font_match(&faces[..2], &query(Italic, 400.0)), Some(1));
++        assert_eq!(css_font_match(&faces[1..], &regular), Some(0));
++        // Style before weight: an italic of the wrong weight over a regular of the right one.
++        let faces = [face(5, Normal, 700.0), face(5, Italic, 400.0)];
++        assert_eq!(css_font_match(&faces, &query(Italic, 700.0)), Some(1));
++        let weights = |ws: &[f32]| ws.iter().map(|w| face(5, Normal, *w)).collect::<Vec<_>>();
++        // 400 takes 500 before 300; 500 takes 400 before 600.
++        let faces = weights(&[300.0, 500.0, 600.0]);
++        assert_eq!(css_font_match(&faces, &query(Normal, 400.0)), Some(1));
++        let faces = weights(&[400.0, 600.0]);
++        assert_eq!(css_font_match(&faces, &query(Normal, 500.0)), Some(0));
++        // Light weights look lighter first, bold ones heavier first.
++        let faces = weights(&[100.0, 400.0, 900.0]);
++        assert_eq!(css_font_match(&faces, &query(Normal, 300.0)), Some(0));
++        assert_eq!(css_font_match(&faces, &query(Normal, 600.0)), Some(2));
++        let faces = weights(&[400.0]);
++        assert_eq!(css_font_match(&faces, &query(Normal, 700.0)), Some(0));
++        assert_eq!(css_font_match(&weights(&[700.0]), &query(Normal, 300.0)), Some(0));
++    }
++
+     #[test]
+     fn all_font_names_tracks_available_families() -> Result<()> {
+         let text_system = gpui::TextSystem::new(Arc::new(

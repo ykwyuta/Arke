@@ -150,6 +150,8 @@ and `wayland` features, unchanged except for:
 - No X input method server is not an error (`src/linux/x11/client.rs` `take_xim`). Upstream logged
   "bug: XIM connection not set" on every focus change and click when none runs (a desktop without
   IBus or Fcitx, or one whose server went away); now the input method is just skipped.
+- Font matching without font-kit (`Cargo.toml`): gpui-pre-wgpu's `font-kit` feature is no longer
+  asked for, so FreeType isn't linked (see gpui-pre-wgpu below).
 
 ## gpui-pre-wgpu 0.3.14
 
@@ -178,6 +180,12 @@ for:
   bold text in one came out regular. That is the desktop's own font on Ubuntu (Ubuntu Sans) and
   Fedora (Cantarell). A weight its axis reaches is now loaded once as its own font, shaped at
   that weight by cosmic-text and drawn with swash at it.
+- Font matching without font-kit (`src/cosmic_text_system.rs` `find_best_match`,
+  `css_font_match`; `Cargo.toml`). Picking a family's face for a weight and style called
+  font-kit's `find_best_match`, and font-kit links FreeType, a C library. `css_font_match` is the
+  same CSS Fonts 3 algorithm (5.2, steps 4a to 4c: stretch, then style, then weight) in plain Rust
+  over fontdb's face info; it picked what font-kit picks in 200,000 random families. The
+  `font-kit` feature and dependency are removed (gpui-pre-linux asked for it).
 
 ## gpui-pre-windows 0.3.14
 

@@ -37,7 +37,6 @@ bench-support = [
     "dep:image",
 ]
 default = []
-font-kit = ["dep:font-kit"]
 test-support = [
     "gpui/test-support",
     "dep:image",
@@ -68,12 +67,6 @@ version = "0.19.0"
 
 [dependencies.etagere]
 version = "0.2"
-
-[dependencies.font-kit]
-version = "0.14.1-zed"
-optional = true
-default-features = false
-package = "zed-font-kit"
 
 [dependencies.gpui]
 version = "=0.3.14"

@@ -138,7 +138,6 @@ package = "gpui-pre-util"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.gpui_wgpu]
 version = "=0.3.14"
-features = ["font-kit"]
 optional = true
 package = "gpui-pre-wgpu"
 

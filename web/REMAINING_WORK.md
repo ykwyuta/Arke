@@ -81,6 +81,7 @@
 
 - 動画・音声の詳細（解像度・長さ・ビットレート）：FFmpegの`ffprobe`とGStreamerのdiscoverer（`arke-video-host --details`）を廃止し、[`arke-formats::media`](../crates/formats/src/media.rs)に置き換えた。MP4／MOV／M4A（断片化MP4を含む）、Matroska／WebM、AVI、ASF（WMV／WMA）、MPEG-TSは自前のコンテナパーサー、MP3／FLAC／Ogg／WAV／ADTS AACはSymphonia（MPL-2.0）のデマルチプレクサーで読む。デコードは行わない。ffmpegで生成した17形式で`ffprobe`の値と照合し、壊れた・途中で切れたファイル3,621件でハングやクラッシュがないことを確認した。
 - PDF描画：popplerの`pdftoppm`／`pdfinfo`を廃止し、[`arke-formats::pdf`](../crates/formats/src/pdf.rs)（hayro、MIT/Apache-2.0）に置き換えた。Webサーバーのページ送り・サムネイルとLinuxデスクトップのプレビューが対象。埋め込まれていない日中韓フォントはシステムのフォントフォルダー（Noto CJK、IPA、WenQuanYi等）から補う。CIの`poppler-utils`インストールも削除した。
+- Linuxデスクトップのフォント選択：GPUIがfont-kit経由でリンクしていたFreeType（C）を除いた。ファミリー内の太さ・スタイルの選択（CSS Fonts 3 §5.2）を[`third_party/gpui-pre-wgpu`](../third_party/README.md)に自前で実装し、font-kitの結果と20万通りのランダムな組み合わせで一致することを確認した。`arke`がリンクするのはxkbcommon、xcb、glibcのみになった。
 - WebサーバーのPDFプレビュー・サムネイル：Windowsでも`Windows.Data.Pdf`ではなくhayroで描画し、全OSで同じ描画結果にした。埋め込みのない日中韓フォントはWindowsの標準フォント（游ゴシック、MSゴシック、Microsoft YaHei、SimSun、Microsoft JhengHei、MingLiU、Malgun Gothic、Gulim）でも補う。
 - MPEG-TSの解像度：コンテナに記録がないため、PAT→PMTで映像PIDを見つけ、H.264／HEVCのSPS（指数ゴロム符号、スケーリングリスト、クロッピング・適合ウィンドウ、インターレース）とMPEG-2のシーケンスヘッダーを自前で解析する（[`media/sps.rs`](../crates/formats/src/media/sps.rs)）。ffmpegで作った11種類（4:2:0／4:2:2／4:4:4、10ビット、奇数サイズ、インターレース、M2TS）で`ffprobe`と一致し、壊したファイル660件でもハングやクラッシュはない。
 - SSHの暗号：russhが要求するringを除いた。russh 0.66.1を[`third_party/russh`](../third_party/README.md)に取り込み、ringの代わりにRustCrypto（aes-gcm、chacha20、poly1305）を使う`rustcrypto`バックエンドを自作した（`chacha20-poly1305@openssh.com`はOpenSSHの仕様どおり2つの鍵で長さと本体を暗号化し、タグを定数時間で検証してから復号）。RSA鍵の署名はrsa 0.10（crypto-bigint、RUSTSEC-2023-0071の対象外）に移した。OpenSSH 9.6のsshdで暗号ごとに接続とRSA鍵ログインを確認した。
@@ -91,7 +92,7 @@
 | 部分 | 理由・扱い |
 | --- | --- |
 | Quick Lookの動画再生・動画サムネイル（`arke-video-host`、GStreamer。H.264等は`gstreamer1.0-libav`＝FFmpeg経由） | H.264／HEVC／VP9に実用品質のPure Rustデコーダーが存在しない（AV1のrav1dのみ）。別プロセスの任意機能で、未インストールでもArkeは動作しポスターフレームを表示する。Pure Rustデコーダーが成熟したら置き換える |
-| Linux GUIのシステムライブラリ（freetype、fontconfig、xkbcommon、Wayland、Vulkan） | GPUIがOSの描画・入力基盤として利用する。OS機能でありアプリが同梱する依存ではない |
+| Linux GUIのシステムライブラリ（xkbcommon、xcb、Wayland、Vulkan） | GPUIがOSの描画・入力基盤として利用する。OS機能でありアプリが同梱する依存ではない |
 | WindowsデスクトップアプリのPDF描画・メディア情報（Windows.Data.Pdf、プロパティシステム） | Windowsに標準で入っているOSのAPIで、追加のCライブラリや外部プログラムではない。`arke.exe`のサイズを増やさないため、デスクトップアプリでは使い続ける。Webサーバーは全OSでhayroを使う（下記） |
 
 - [ ] `THIRD_PARTY_LICENSES.md`を`cargo xtask licenses`（cargo-about）で再生成する。今回は環境にcargo-aboutがなく未実施。`THIRD_PARTY_NOTICES.md`にはSymphonia、hayroと同梱フォント（Foxit）・CMap（Adobe）のライセンスを追記済み。

@@ -1,0 +1,15 @@
+Font matching without font-kit: gpui-pre-wgpu no longer asked for its `font-kit` feature, so
+FreeType (C) isn't linked (see gpui-pre-wgpu's `css_font_match`).
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 091dae3bb3e9f22e1fe6dcd786079c442671e1c8..e8a089adb5b309b9902b41ec4b0ff581c10834ba 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -138,7 +138,6 @@ package = "gpui-pre-util"
+ 
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.gpui_wgpu]
+ version = "=0.3.14"
+-features = ["font-kit"]
+ optional = true
+ package = "gpui-pre-wgpu"
+ 
