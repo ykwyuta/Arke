@@ -38,6 +38,7 @@ pub mod templates;
 pub mod terminal;
 pub mod thumbnailer;
 pub mod time;
+mod tls;
 pub mod trash;
 pub mod tray;
 pub mod udisks;

@@ -44,6 +44,9 @@ ksni.workspace = true
 x11rb.workspace = true
 # HTTP for update checks and WebDAV places (`linux/http.rs`, `linux/dav.rs`)
 ureq.workspace = true
+# rustls's cryptography for ureq, RustCrypto instead of ring (`linux/http.rs`)
+rustls-rustcrypto.workspace = true
+rustls.workspace = true
 # The shared thumbnail cache (`linux/thumbnailer.rs`): its files' names, and the CRC of the text
 # chunks written into its PNGs
 md5.workspace = true

@@ -81,18 +81,20 @@
 
 - 動画・音声の詳細（解像度・長さ・ビットレート）：FFmpegの`ffprobe`とGStreamerのdiscoverer（`arke-video-host --details`）を廃止し、[`arke-formats::media`](../crates/formats/src/media.rs)に置き換えた。MP4／MOV／M4A（断片化MP4を含む）、Matroska／WebM、AVI、ASF（WMV／WMA）、MPEG-TSは自前のコンテナパーサー、MP3／FLAC／Ogg／WAV／ADTS AACはSymphonia（MPL-2.0）のデマルチプレクサーで読む。デコードは行わない。ffmpegで生成した17形式で`ffprobe`の値と照合し、壊れた・途中で切れたファイル3,621件でハングやクラッシュがないことを確認した。
 - PDF描画：popplerの`pdftoppm`／`pdfinfo`を廃止し、[`arke-formats::pdf`](../crates/formats/src/pdf.rs)（hayro、MIT/Apache-2.0）に置き換えた。Webサーバーのページ送り・サムネイルとLinuxデスクトップのプレビューが対象。埋め込まれていない日中韓フォントはシステムのフォントフォルダー（Noto CJK、IPA、WenQuanYi等）から補う。CIの`poppler-utils`インストールも削除した。
+- SSHの暗号：russhが要求するringを除いた。russh 0.66.1を[`third_party/russh`](../third_party/README.md)に取り込み、ringの代わりにRustCrypto（aes-gcm、chacha20、poly1305）を使う`rustcrypto`バックエンドを自作した（`chacha20-poly1305@openssh.com`はOpenSSHの仕様どおり2つの鍵で長さと本体を暗号化し、タグを定数時間で検証してから復号）。RSA鍵の署名はrsa 0.10（crypto-bigint、RUSTSEC-2023-0071の対象外）に移した。OpenSSH 9.6のsshdで暗号ごとに接続とRSA鍵ログインを確認した。
+- TLSの暗号（Linuxデスクトップの更新確認・WebDAV）：ureqのrustlsをringからRustCryptoのプロバイダー（rustls-rustcrypto）に替えた。同プロバイダーにない、ringと同じ検査を[`linux/tls.rs`](../crates/platform/src/linux/tls.rs)で加えた：2048ビット未満のRSA鍵の署名を拒否し、X25519の共有秘密がすべて0なら失敗させる（RFC 8446 §7.4.2）。これで依存関係からringがなくなった。
 
 **Pure Rust化していない部分（理由）**
 
 | 部分 | 理由・扱い |
 | --- | --- |
 | Quick Lookの動画再生・動画サムネイル（`arke-video-host`、GStreamer。H.264等は`gstreamer1.0-libav`＝FFmpeg経由） | H.264／HEVC／VP9に実用品質のPure Rustデコーダーが存在しない（AV1のrav1dのみ）。別プロセスの任意機能で、未インストールでもArkeは動作しポスターフレームを表示する。Pure Rustデコーダーが成熟したら置き換える |
-| TLS・SSHの暗号（`ring`、一部C／アセンブリ） | rustls・russhが対応するバックエンドはring／aws-lc-rs（後者もC）のみ。監査済みのPure Rustプロバイダーがないため、安全性を優先して維持する |
 | Linux GUIのシステムライブラリ（freetype、fontconfig、xkbcommon、Wayland、Vulkan） | GPUIがOSの描画・入力基盤として利用する。OS機能でありアプリが同梱する依存ではない |
 | WindowsのPDF描画・メディア情報（Windows.Data.Pdf、プロパティシステム） | OSのAPI。Windowsのexeサイズを増やさないため、hayro／SymphoniaはLinuxのみで有効にしている |
 | MPEG-TSの解像度 | 長さとビットレートのみ。解像度は映像ビットストリーム（SPS）の解析が必要で未対応 |
 
 - [ ] `THIRD_PARTY_LICENSES.md`を`cargo xtask licenses`（cargo-about）で再生成する。今回は環境にcargo-aboutがなく未実施。`THIRD_PARTY_NOTICES.md`にはSymphonia、hayroと同梱フォント（Foxit）・CMap（Adobe）のライセンスを追記済み。
+- [ ] rustls-rustcryptoはプレリリース（0.1.0-pre.0）。正式版が出たら更新し、`linux/tls.rs`の検査が上流に入っていれば外す。RustCryptoのAES-GCMはソフトウェア実装でも定数時間だが、ringより遅い。更新ファイルの取得速度を実機で確認する。
 - [ ] hayroはプロセス内で描画する（popplerは8秒の制限時間つき別プロセスだった）。panicは捕捉するが、極端に重いPDFでの描画時間を実ファイルで確認する。
 
 ## 検証済みの範囲と完了条件

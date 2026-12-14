@@ -42,10 +42,14 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 # Linux: popups' monitors, work areas and input shapes under X11, the x11rb GPUI's X11 uses
 x11rb = { version = "0.13.1", default-features = false, features = ["randr", "shape"] }
-# Linux: HTTP for update checks and WebDAV (`linux/http.rs`): blocking, pure Rust (rustls with the
-# ring provider), any method (PROPFIND). The certificates are the system's, through
+# Linux: HTTP for update checks and WebDAV (`linux/http.rs`): blocking, pure Rust (rustls with
+# RustCrypto's provider, `linux/tls.rs`, not ring), any method (PROPFIND). The certificates are the system's, through
 # rustls-platform-verifier (the distro's CA store). No gzip: downloads must arrive byte for byte.
-ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+# rustls's cryptography for ureq: RustCrypto's provider, a pre-release (`linux/tls.rs` adds the
+# checks ring makes that it lacks); rustls itself for the provider's types
+rustls-rustcrypto = "=0.1.0-pre.0"
+rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12"] }
 # Linux: the names of the shared thumbnail cache's files, the MD5 of a file's URI
 # (`linux/thumbnailer.rs`); already in the lock file
 md5 = "0.8"

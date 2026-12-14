@@ -55,6 +55,7 @@ pub fn agent(
 ) -> Result<ureq::Agent, ureq::Error> {
     let tls = ureq::tls::TlsConfig::builder()
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .unversioned_rustls_crypto_provider(super::tls::provider())
         .build();
     // ureq's default when following.
     let redirects = if options.follow_redirects { 10 } else { 0 };
