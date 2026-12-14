@@ -332,6 +332,42 @@ impl Browser {
     }
 
     /// The sidebar: navigation, places, favorites, connections, tabs and the settings at the foot.
+    /// The Places section's rows: this server, connections, the shelf and the recycle bin.
+    fn sidebar_places(&self, here: &str, cx: &mut Context<Self>) -> [gpui::Stateful<gpui::Div>; 4] {
+        let server = Self::side_row(
+            "place-server",
+            Self::place_icon(Icon::Drive),
+            "This server".into(),
+            here == "/",
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.navigate("/".into(), true, cx)));
+        let connections = Self::side_row(
+            "place-network",
+            Self::place_icon(Icon::NetDrive),
+            "Connections".into(),
+            self.connections.is_some(),
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.show_connections(window, cx)));
+        let recycle_row = Self::side_row(
+            "place-recycle-bin",
+            Self::place_icon(Icon::Trash),
+            "Recycle Bin".into(),
+            self.panel == Some(Panel::RecycleBin),
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_recycle_bin(cx)));
+        let shelf_row = Self::side_row(
+            "place-shelf",
+            Self::place_icon(Icon::Shelf),
+            format!("Shelf ({})", self.preferences.shelf.len()),
+            self.panel == Some(Panel::Shelf),
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.panel = (this.panel != Some(Panel::Shelf)).then_some(Panel::Shelf);
+            cx.notify();
+        }));
+        [server, connections, shelf_row, recycle_row]
+    }
+
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let here = self.tabs[self.tab].panes[self.active].listing.path.clone();
         let nav = Self::sidebar_nav(cx);
@@ -344,13 +380,6 @@ impl Browser {
             here == super::HOME,
         )
         .on_click(cx.listener(|this, _, _, cx| this.navigate(super::HOME.into(), true, cx)));
-        let server = Self::side_row(
-            "place-server",
-            Self::place_icon(Icon::Drive),
-            "This server".into(),
-            here == "/",
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.navigate("/".into(), true, cx)));
         let favorites = self
             .preferences
             .favorites
@@ -382,23 +411,6 @@ impl Browser {
                     cx.notify();
                 }
             }));
-        let connections = Self::side_row(
-            "place-network",
-            Self::place_icon(Icon::NetDrive),
-            "Connections".into(),
-            self.connections.is_some(),
-        )
-        .on_click(cx.listener(|this, _, window, cx| this.show_connections(window, cx)));
-        let shelf_row = Self::side_row(
-            "place-shelf",
-            Self::place_icon(Icon::Shelf),
-            format!("Shelf ({})", self.preferences.shelf.len()),
-            self.panel == Some(Panel::Shelf),
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.panel = (this.panel != Some(Panel::Shelf)).then_some(Panel::Shelf);
-            cx.notify();
-        }));
         div()
             .id("sidebar")
             .w(theme::sidebar_full_width())
@@ -424,9 +436,7 @@ impl Browser {
                     ))
                     .children(favorites)
                     .child(Self::section("Places", vec![]))
-                    .child(server)
-                    .child(connections)
-                    .child(shelf_row)
+                    .children(self.sidebar_places(&here, cx))
                     .child(Self::section("Tabs", vec![add_tab.into_any_element()]))
                     .children(tabs),
             )

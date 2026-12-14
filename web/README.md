@@ -278,6 +278,10 @@ Right-clicking a file, a folder or the empty part of a list opens the item or fo
 favorites, compress/extract, copy path, properties). Files drag onto folders, favorites and
 the other pane: a move, or a copy with Ctrl held or across servers. Files dropped from the
 computer upload into the folder shown, and favorites reorder by dragging them in the sidebar.
+The Recycle Bin (under Places) lists what was deleted from the shared folder, from the server
+account's Linux trash or Windows Recycle Bin, with where it came from and when; items restore to
+their folder or are deleted for good, one by one or all at once. Items deleted from outside the
+shared folder are never listed, restored or purged.
 Home shows the favorites as cards, this server and the saved connections, and the folders
 and files visited last (served by `recent_visits` from the same visit history).
 

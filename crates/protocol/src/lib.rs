@@ -77,6 +77,9 @@ pub enum Command {
         /// Queue pause state.
         paused: bool,
     },
+    /// The items of the server's recycle bin (Windows) or trash (Linux) that were deleted from
+    /// inside the export, newest first.
+    RecycleBin,
     /// Inspect native metadata and recursive folder totals.
     Properties {
         /// Location.
@@ -290,6 +293,16 @@ pub enum Operation {
         /// Existing paths.
         paths: Vec<String>,
     },
+    /// Put recycle bin items back where they were deleted from.
+    Restore {
+        /// Item handles from [`Command::RecycleBin`].
+        items: Vec<String>,
+    },
+    /// Delete recycle bin items for good (emptying the bin is all of them).
+    Purge {
+        /// Item handles from [`Command::RecycleBin`].
+        items: Vec<String>,
+    },
     /// Undo a completed operation with the native undo engine.
     Undo {
         /// Completed job handle.
@@ -364,6 +377,8 @@ pub enum Reply {
     Jobs(Vec<Job>),
     /// Recent visits, newest first.
     Visits(Vec<RecentVisit>),
+    /// Recycle bin items deleted from inside the export.
+    Recycled(Vec<RecycledEntry>),
     /// Acknowledgement.
     Done,
 }

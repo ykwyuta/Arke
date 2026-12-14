@@ -6,6 +6,7 @@ mod jobs;
 mod media;
 mod plans;
 mod preview;
+mod recycle_bin;
 mod remote_ops;
 mod remote_transfer;
 mod rich_preview;

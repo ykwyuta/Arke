@@ -23,6 +23,7 @@ mod chrome;
 mod context_menu;
 mod home;
 mod password;
+mod recycle_bin;
 use home::HOME;
 mod dnd;
 pub(crate) use chrome::format_size;
@@ -40,6 +41,7 @@ enum Panel {
     Tools,
     Shelf,
     Jobs,
+    RecycleBin,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Persistence {
@@ -146,6 +148,8 @@ struct Browser {
     extractions: std::collections::HashMap<u64, password::Extraction>,
     /// The sheet asking for an archive's password.
     password_ask: Option<password::PasswordAsk>,
+    /// The Recycle Bin's items, once loaded.
+    recycled: Option<Vec<arke_protocol::RecycledEntry>>,
     /// Takes files dropped from the computer onto the page.
     _file_drops: Option<Closure<dyn FnMut(web_sys::DragEvent)>>,
 }
@@ -195,6 +199,7 @@ impl Browser {
             recent: None,
             extractions: std::collections::HashMap::new(),
             password_ask: None,
+            recycled: None,
             _file_drops: Self::listen_for_file_drops(cx),
         };
         browser.add_tab(window, cx);
@@ -648,6 +653,9 @@ impl Browser {
                             let changed = jobs.len() != this.jobs.len()
                                 || jobs.iter().zip(&this.jobs).any(|(a, b)| a.state != b.state);
                             if changed {
+                                if this.panel == Some(Panel::RecycleBin) {
+                                    this.load_recycle_bin(cx);
+                                }
                                 for tab in 0..this.tabs.len() {
                                     this.load(tab, 0, cx);
                                     this.load(tab, 1, cx);
@@ -1099,6 +1107,9 @@ impl Browser {
             })
             .when(self.panel == Some(Panel::Jobs), |view| {
                 view.child(self.history_panel(cx))
+            })
+            .when(self.panel == Some(Panel::RecycleBin), |view| {
+                view.child(self.recycle_bin_panel(cx))
             })
             .when_some(self.properties.as_ref(), |view, properties| {
                 view.child(Self::properties_panel(properties, cx))

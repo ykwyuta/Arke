@@ -277,6 +277,8 @@ fn label(operation: &Operation) -> String {
             path, destination, ..
         } => format!("Extract {path} → {destination}"),
         Operation::Verify { source, copy } => format!("Verify {source} ↔ {copy}"),
+        Operation::Restore { items } => format!("Restore {} items", items.len()),
+        Operation::Purge { items } => format!("Delete {} recycled items permanently", items.len()),
         Operation::Undo { job } => format!("Undo #{job}"),
         Operation::Redo { job } => format!("Redo #{job}"),
     }
@@ -307,6 +309,7 @@ fn drive_keys(
             path, destination, ..
         } => vec![path, destination],
         Operation::Verify { source, copy } => vec![source, copy],
+        Operation::Restore { .. } | Operation::Purge { .. } => return vec!["export".into()],
         Operation::Undo { job } | Operation::Redo { job } => {
             let original = records.lock().get(job).and_then(|r| r.operation.clone());
             return original.map_or_else(
@@ -438,6 +441,11 @@ fn execute(
             Err(error) => Err(error.to_string()),
         };
     }
+    match &operation {
+        Operation::Restore { items } => return crate::recycle_bin::restore(root, items, progress),
+        Operation::Purge { items } => return crate::recycle_bin::purge(root, items, progress),
+        _ => (),
+    }
     let mut partial = None;
     if let Some(result) = crate::archive_ops::execute(
         root,
@@ -552,6 +560,8 @@ fn prepare(root: &Root, operation: Operation) -> io::Result<FileOp> {
         Operation::Compress { .. }
         | Operation::Extract { .. }
         | Operation::Verify { .. }
+        | Operation::Restore { .. }
+        | Operation::Purge { .. }
         | Operation::Redo { .. } => Err(io::Error::other("Expected a native file operation")),
         Operation::Mkdir { path } => {
             let target = root.resolve(&path, true)?;
@@ -676,7 +686,7 @@ fn run_native(
     arke_platform::windows::fileops::perform_tracked(op, None, progress)
 }
 #[cfg(target_os = "linux")]
-fn undo_native(
+pub(crate) fn undo_native(
     undo: &Undo,
     progress: &Arc<OpProgress>,
 ) -> Result<OpOutcome, arke_platform::error::PlatformError> {
@@ -691,7 +701,7 @@ fn undo_native(
     )
 }
 #[cfg(windows)]
-fn undo_native(
+pub(crate) fn undo_native(
     undo: &Undo,
     progress: &Arc<OpProgress>,
 ) -> Result<OpOutcome, arke_platform::error::PlatformError> {

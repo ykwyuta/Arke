@@ -163,3 +163,22 @@ pub struct RecentVisit {
     /// Last visit, Unix seconds.
     pub last: u64,
 }
+
+/// An item of the server's recycle bin (or trash) that was deleted from inside the export.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecycledEntry {
+    /// Opaque handle for [`crate::Operation::Restore`] and [`crate::Operation::Purge`].
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Export-relative path it was deleted from, where restoring puts it.
+    pub original: String,
+    /// When it was deleted, Unix seconds.
+    pub deleted: Option<i64>,
+    /// Bytes; for a folder the total of what is inside.
+    pub size: u64,
+    /// A folder.
+    pub directory: bool,
+    /// What it is, for its icon.
+    pub category: arke_types::FileKind,
+}

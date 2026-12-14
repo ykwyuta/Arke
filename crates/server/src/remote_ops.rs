@@ -34,7 +34,9 @@ pub(crate) fn needed(operation: &Operation) -> bool {
         | Operation::Redo { .. }
         | Operation::Compress { .. }
         | Operation::Extract { .. }
-        | Operation::Verify { .. } => false,
+        | Operation::Verify { .. }
+        | Operation::Restore { .. }
+        | Operation::Purge { .. } => false,
     }
 }
 
@@ -292,6 +294,8 @@ impl Engine<'_> {
             Operation::Compress { .. }
             | Operation::Extract { .. }
             | Operation::Verify { .. }
+            | Operation::Restore { .. }
+            | Operation::Purge { .. }
             | Operation::Redo { .. } => Err("This tool requires local export paths".into()),
             Operation::Mkdir { path } => self.mkdir(&self.location(&path, true)?),
             Operation::Rename { path, name } => {
