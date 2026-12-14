@@ -270,12 +270,7 @@ impl Service {
         if self.terminals.enabled() {
             capabilities.features.push("terminal".into());
         }
-        #[cfg(windows)]
         capabilities.features.push("pdf_preview".into());
-        #[cfg(target_os = "linux")]
-        if arke_platform::linux::pdf::can_render() {
-            capabilities.features.push("pdf_preview".into());
-        }
         Reply::Capabilities(capabilities)
     }
 
@@ -396,13 +391,7 @@ impl Service {
             .and_then(|e| e.to_str())
             .unwrap_or_default();
         if ext.eq_ignore_ascii_case("pdf") {
-            #[cfg(windows)]
-            let rendered = arke_platform::windows::pdf::render_page(local, 0, (256, 256));
-            #[cfg(target_os = "linux")]
-            let rendered = arke_platform::linux::pdf::render_page(local, 0, (256, 256));
-            return rendered
-                .map(|r| r.image)
-                .map_err(|e| Failure::new("pdf", e.to_string()));
+            return crate::rich_preview::render_pdf(local, 0, (256, 256)).map(|(_, image)| image);
         }
         if arke_formats::raw::is_raw_extension(ext) {
             return arke_core::thumbs::raw_photo(&arke_core::RealFs, local, 256)

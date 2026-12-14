@@ -506,11 +506,7 @@ fn pdf_fixture() -> Vec<u8> {
     pdf.into_bytes()
 }
 #[test]
-fn pdf_page_navigation_uses_the_native_renderer() {
-    #[cfg(target_os = "linux")]
-    if !arke_platform::linux::pdf::can_render() {
-        return;
-    }
+fn pdf_page_navigation_renders_pages() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("pages.pdf"), pdf_fixture()).unwrap();
     let service = Service::new(root.path()).unwrap();

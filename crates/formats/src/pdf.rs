@@ -199,6 +199,16 @@ const CANDIDATES: &[(&str, [Option<u32>; 4])] = &[
     ("wqy-zenhei.ttc", [None, Some(0), Some(0), None]),
     ("NanumGothic.ttf", [None, None, None, Some(0)]),
     ("UnDotum.ttf", [None, None, None, Some(0)]),
+    // Windows' own (`%WINDIR%\Fonts`): Yu Gothic and MS Gothic, Microsoft YaHei and SimSun,
+    // Microsoft JhengHei and MingLiU, Malgun Gothic and Gulim.
+    ("YuGothR.ttc", [Some(0), None, None, None]),
+    ("msgothic.ttc", [Some(0), None, None, None]),
+    ("msyh.ttc", [None, Some(0), None, None]),
+    ("simsun.ttc", [None, Some(0), None, None]),
+    ("msjh.ttc", [None, None, Some(0), None]),
+    ("mingliu.ttc", [None, None, Some(0), None]),
+    ("malgun.ttf", [None, None, None, Some(0)]),
+    ("gulim.ttc", [None, None, None, Some(0)]),
     // Covers all four, if roughly.
     (
         "DroidSansFallbackFull.ttf",

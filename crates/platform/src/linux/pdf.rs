@@ -32,7 +32,7 @@ pub fn can_render() -> bool {
 
 /// The folders fonts are installed in: `fonts` in each XDG data folder (the user's first), and
 /// the older `~/.fonts`.
-fn font_dirs() -> Vec<PathBuf> {
+pub fn font_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = super::xdg::data_dirs()
         .into_iter()
         .map(|dir| dir.join("fonts"))
