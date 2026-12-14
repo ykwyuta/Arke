@@ -15,6 +15,7 @@ mod service;
 mod terminal_socket;
 mod terminals;
 mod transfer;
+mod uploads;
 mod watches;
 mod workspace;
 
@@ -23,7 +24,7 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, State},
     http::{HeaderMap, HeaderValue, StatusCode},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use std::sync::Arc;
 use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
@@ -38,6 +39,15 @@ pub fn router(service: Arc<Service>, assets: &std::path::Path) -> Router {
         .route("/api/file", get(transfer::download))
         .route("/api/media", get(media::stream))
         .route("/api/upload", post(transfer::upload))
+        .route("/api/uploads", post(uploads::open))
+        .route("/api/uploads/folder", post(uploads::folder))
+        .route(
+            "/api/uploads/{id}",
+            put(uploads::piece)
+                .post(uploads::finish)
+                .get(uploads::status)
+                .delete(uploads::cancel),
+        )
         .route("/api/terminal/{id}", get(terminal_socket::attach))
         .fallback_service(ServeDir::new(assets))
         .layer(DefaultBodyLimit::max(1024 * 1024))

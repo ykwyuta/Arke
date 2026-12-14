@@ -137,6 +137,12 @@ impl Browser {
                     Icon::ArrowUp,
                     self.upload_picker.is_some(),
                 ),
+                (
+                    "upload-folder",
+                    "Upload a folder…",
+                    Icon::FolderPlus,
+                    self.folder_picker.is_some(),
+                ),
             ],
             vec![
                 ("paste", "Paste", Icon::Paste, self.clipboard.is_some()),
@@ -193,6 +199,11 @@ impl Browser {
             ("download", _) => self.download(),
             ("upload", _) => {
                 if let Some(picker) = &self.upload_picker {
+                    picker.input.click();
+                }
+            }
+            ("upload-folder", _) => {
+                if let Some(picker) = &self.folder_picker {
                     picker.input.click();
                 }
             }

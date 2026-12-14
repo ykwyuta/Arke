@@ -212,16 +212,12 @@ impl Browser {
         let handler =
             Closure::<dyn FnMut(web_sys::DragEvent)>::new(move |event: web_sys::DragEvent| {
                 event.prevent_default();
-                let Some(files) = event.data_transfer().and_then(|data| data.files()) else {
+                let Some(data) = event.data_transfer() else {
                     return;
                 };
-                let files: Vec<_> = (0..files.length())
-                    .filter_map(|index| files.get(index))
-                    .collect();
-                if !files.is_empty() {
-                    let _ =
-                        weak.update(&mut async_cx, |this: &mut Self, cx| this.upload(files, cx));
-                }
+                let _ = weak.update(&mut async_cx, |_: &mut Self, cx| {
+                    Self::upload_drop(&data, cx);
+                });
             });
         window
             .add_event_listener_with_callback("drop", handler.as_ref().unchecked_ref())

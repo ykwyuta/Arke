@@ -81,9 +81,11 @@ ingress:
 ```
 
 A dedicated hostname at `/` is required. CORS is disabled; RPC and uploads require a custom
-same-origin request header. File downloads are attachments with a sandbox CSP. Uploads
-stream to temporary files, have a 64 MiB limit, and publish without overwriting existing
-files. Cloudflare plan limits also apply.
+same-origin request header. File downloads are attachments with a sandbox CSP. Uploads go
+in 8 MiB pieces (the server takes at most 32 MiB in one request), so files of any size get
+past Cloudflare's request-size limit. Pieces collect in a temporary file beside the
+destination, which appears only when all of it arrived and never replaces an existing file.
+An upload left idle for 10 minutes is dropped.
 
 The embedded terminal runs shells **as the server's user** with that user's whole access,
 beyond the export. Everyone Access lets in can use it; start the server with `--no-terminal`
@@ -106,7 +108,7 @@ A compiled dependency alone does not make its features available remotely.
 | Directory | Native filters and eight sort columns, folder totals, image dimensions, directory watches, virtualized details/icons, shared native photo masonry and Miller columns | Entry deltas, complete grouping/column settings and the photo timeline |
 | Search | Native recursive/name/content search, export-scoped background index, indexed search, recent queries, native history ranking and live index/journal status | Remaining native search controls |
 | Operations | Native copy/move/rename/mkdir/new file/recycle/delete, batch rename, local conflict dialogs, undo/redo, drive queues, pause/cancel, full job history, ZIP creation/extraction, verification and persistent shelf | Remote conflict handling and remaining native operation controls |
-| Transfers | Streamed local/remote uploads and downloads; HTTP ranges for local/SFTP/WebDAV files | Directory downloads, drag/drop, upload progress |
+| Transfers | Local/remote uploads of files and folders in pieces, with progress and Cancel; streamed downloads; HTTP ranges for local/SFTP/WebDAV files | Directory downloads |
 | Preview | Selectable native highlighted text, Markdown, DOCX/XLSX/PPTX variants, images/embedded-JPEG RAW, paged PDF, archive listing and browser audio/video controls | Remaining native preview commands/formats, find and full-file text paging |
 | Places | Explicit local export, SFTP/WebDAV saved locations, connect/reconnect/disconnect/remove, credentials, observed SSH host-key confirmation and the trusted host-key list | Device support and remaining native connection settings |
 | Settings | Persistent theme/view preferences, favorites, sessions, named workspaces and shelf; native properties and SHA-256 | Complete native settings, localization and accessibility checks |
@@ -197,8 +199,8 @@ requires explicit permission to send unencrypted credentials, except for the nat
 loopback exception. HTTPS certificate verification stays enabled.
 
 Remote uploads use exclusive SFTP create or WebDAV `If-None-Match: *`; existing files are
-not replaced. Downloads stream through bounded buffers. Uploads have the same 64 MiB HTTP
-limit as local uploads. Remote previews use the native 32 MiB cache limit. Cross-location
+not replaced. Downloads stream through bounded buffers. Uploads arrive in pieces as local ones
+do; the whole file then goes on to the location, and the upload's row shows how far that got. Remote previews use the native 32 MiB cache limit. Cross-location
 copies spool one file at a time to private temporary storage and do not follow links. Moves
 delete each source only after its copy completes. Remote jobs have cancellation/progress
 but no undo; cancellation or a failure can leave completed files/folders. Remote deletion
@@ -278,8 +280,11 @@ ARKE_WEB_URL=http://127.0.0.1:3000/ node web/parity-smoke.cjs
 Right-clicking a file, a folder or the empty part of a list opens the item or folder menu
 (open, new tab, split, terminal here, cut/copy/paste, rename, recycle, download, shelf,
 favorites, compress/extract, copy path, properties). Files drag onto folders, favorites and
-the other pane: a move, or a copy with Ctrl held or across servers. Files dropped from the
-computer upload into the folder shown, and favorites reorder by dragging them in the sidebar.
+the other pane: a move, or a copy with Ctrl held or across servers. Files and folders dropped
+from the computer upload into the folder shown (the folder menu also has "Upload files…" and
+"Upload a folder…"); a row under the list shows each upload's progress and Cancel. Files
+already there are left as they were and named afterwards. Favorites reorder by dragging them
+in the sidebar.
 The Recycle Bin (under Places) lists what was deleted from the shared folder, from the server
 account's Linux trash or Windows Recycle Bin, with where it came from and when; items restore to
 their folder or are deleted for good, one by one or all at once. Items deleted from outside the

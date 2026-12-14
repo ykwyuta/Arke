@@ -84,13 +84,7 @@ pub(crate) async fn upload(
     request: Request<Body>,
 ) -> Result<StatusCode, StatusCode> {
     let headers = request.headers();
-    if headers.get("x-arke-request").and_then(|h| h.to_str().ok()) != Some("1")
-        || headers
-            .get("sec-fetch-site")
-            .is_some_and(|h| h == "cross-site")
-    {
-        return Err(StatusCode::FORBIDDEN);
-    }
+    guard(headers)?;
     if headers
         .get(header::CONTENT_LENGTH)
         .and_then(|h| h.to_str().ok())
@@ -114,9 +108,7 @@ pub(crate) async fn upload(
         let parent = path
             .parent()
             .ok_or_else(|| std::io::Error::other("Missing parent"))?;
-        let temporary = tempfile::Builder::new()
-            .prefix(".arke-upload-")
-            .tempfile_in(parent)?;
+        let temporary = crate::uploads::beside(parent)?;
         let file = temporary.reopen()?;
         Ok((path, temporary, file))
     })
@@ -143,6 +135,19 @@ pub(crate) async fn upload(
     .await
     .map_err(|_cause| StatusCode::INTERNAL_SERVER_ERROR)??;
     Ok(StatusCode::CREATED)
+}
+
+/// Writes need the custom header, which forces a cross-origin preflight the server never
+/// grants, and must not come from another site.
+pub(crate) fn guard(headers: &axum::http::HeaderMap) -> Result<(), StatusCode> {
+    if headers.get("x-arke-request").and_then(|h| h.to_str().ok()) != Some("1")
+        || headers
+            .get("sec-fetch-site")
+            .is_some_and(|h| h == "cross-site")
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(())
 }
 
 pub(crate) async fn receive(body: Body, file: std::fs::File) -> Result<u64, StatusCode> {

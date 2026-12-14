@@ -56,19 +56,22 @@ impl Transport for Fetch {
     }
 }
 
-/// Upload the browser-owned file directly; it is not copied into WASM memory.
-pub(crate) async fn upload(file: web_sys::File, folder: &str) -> Result<(), Failure> {
-    let path = format!("{}/{}", folder.trim_end_matches('/'), file.name());
-    let encoded = js_sys::encode_uri_component(&path)
-        .as_string()
-        .ok_or_else(|| Failure::new("encode", "Invalid path"))?;
+/// One request to the transfer endpoints: its status and the text it answered, or a failure
+/// when it never got an answer (the network, or `signal` stopped it).
+pub(crate) async fn request(
+    method: &str,
+    url: &str,
+    body: Option<&JsValue>,
+    signal: Option<&web_sys::AbortSignal>,
+) -> Result<(u16, String), Failure> {
     let options = RequestInit::new();
-    options.set_method("POST");
+    options.set_method(method);
     options.set_credentials(RequestCredentials::SameOrigin);
-    options.set_body(file.as_ref());
-    let request =
-        web_sys::Request::new_with_str_and_init(&format!("/api/upload?path={encoded}"), &options)
-            .map_err(error)?;
+    if let Some(body) = body {
+        options.set_body(body);
+    }
+    options.set_signal(signal);
+    let request = web_sys::Request::new_with_str_and_init(url, &options).map_err(error)?;
     request
         .headers()
         .set("X-Arke-Request", "1")
@@ -79,11 +82,10 @@ pub(crate) async fn upload(file: web_sys::File, folder: &str) -> Result<(), Fail
         .map_err(error)?
         .dyn_into()
         .map_err(error)?;
-    if !response.ok() {
-        return Err(Failure::new(
-            "upload",
-            format!("Upload failed (HTTP {})", response.status()),
-        ));
-    }
-    Ok(())
+    let text = JsFuture::from(response.text().map_err(error)?)
+        .await
+        .map_err(error)?
+        .as_string()
+        .unwrap_or_default();
+    Ok((response.status(), text))
 }

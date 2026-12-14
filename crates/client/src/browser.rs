@@ -33,6 +33,7 @@ mod photos;
 mod state;
 mod terminal;
 mod tools;
+mod uploads;
 mod views;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -139,6 +140,13 @@ struct Browser {
     remote_names: std::collections::HashMap<String, String>,
     index_status: Option<arke_protocol::IndexStatus>,
     upload_picker: Option<UploadPicker>,
+    /// Picks a whole folder to upload.
+    folder_picker: Option<UploadPicker>,
+    /// Uploads under way.
+    uploads: Vec<uploads::Upload>,
+    /// The folder whose listings leave the message line as it is, until another folder is
+    /// shown: the line tells what was just done in it (an upload).
+    kept_message: Option<String>,
     terminal: Option<terminal::TerminalDock>,
     /// The right-click menu, while it is open.
     context_menu: Option<context_menu::ContextMenu>,
@@ -193,7 +201,10 @@ impl Browser {
             menu_at: gpui::Point::default(),
             remote_names: std::collections::HashMap::new(),
             index_status: None,
-            upload_picker: Self::make_upload_picker(cx),
+            upload_picker: Self::make_upload_picker(cx, false),
+            folder_picker: Self::make_upload_picker(cx, true),
+            uploads: vec![],
+            kept_message: None,
             terminal: None,
             context_menu: None,
             recent: None,
@@ -208,36 +219,6 @@ impl Browser {
         browser.restore_terminals(cx);
         browser.poll(cx);
         browser
-    }
-
-    fn make_upload_picker(cx: &Context<Self>) -> Option<UploadPicker> {
-        let document = web_sys::window()?.document()?;
-        let upload_input: web_sys::HtmlInputElement =
-            document.create_element("input").ok()?.dyn_into().ok()?;
-        upload_input.set_type("file");
-        upload_input.set_multiple(true);
-        upload_input.set_hidden(true);
-        upload_input.set_id("arke-upload");
-        if let Some(body) = document.body() {
-            let _ = body.append_child(&upload_input);
-        }
-        let target = upload_input.clone();
-        let weak = cx.weak_entity();
-        let mut async_cx = cx.to_async();
-        let upload_handler = Closure::new(move |_: web_sys::Event| {
-            if let Some(files) = target.files() {
-                let files = (0..files.length())
-                    .filter_map(|index| files.get(index))
-                    .collect();
-                target.set_value("");
-                let _ = weak.update(&mut async_cx, |this: &mut Self, cx| this.upload(files, cx));
-            }
-        });
-        upload_input.set_onchange(Some(upload_handler.as_ref().unchecked_ref()));
-        Some(UploadPicker {
-            input: upload_input,
-            _handler: upload_handler,
-        })
     }
 
     fn add_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -426,8 +407,12 @@ impl Browser {
                         this.listings
                             .insert(state.listing.path.clone(), Rc::clone(&state.listing));
                         let path = state.listing.path.clone();
-                        if this.tab == tab && this.active == pane {
+                        if this.tab == tab
+                            && this.active == pane
+                            && this.kept_message.as_ref() != Some(&path)
+                        {
                             this.message.clear();
+                            this.kept_message = None;
                         }
                         this.watch(tab, pane, path.clone(), cx);
                         if this.preferences.view.mode == arke_protocol::ViewMode::Columns {
@@ -721,34 +706,6 @@ impl Browser {
         self.preview_generation += 1;
         self.preview = None;
         cx.notify();
-    }
-
-    fn upload(&mut self, files: Vec<web_sys::File>, cx: &mut Context<Self>) {
-        let folder = self.tabs[self.tab].panes[self.active].listing.path.clone();
-        let tab = self.tab;
-        let pane = self.active;
-        cx.spawn(async move |this, cx| {
-            for file in files {
-                let name = file.name();
-                let _ = this.update(cx, |this, cx| {
-                    this.message = format!("Uploading {name}…");
-                    cx.notify();
-                });
-                if let Err(error) = crate::transport::upload(file, &folder).await {
-                    let _ = this.update(cx, |this, cx| {
-                        this.message = error.message;
-                        cx.notify();
-                    });
-                    return;
-                }
-            }
-            let _ = this.update(cx, |this, cx| {
-                this.load(tab, pane, cx);
-                this.message = "Upload complete".into();
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn download(&self) {
@@ -1476,7 +1433,8 @@ impl Render for Browser {
                         .child(self.message.clone()),
                 )
             })
-            .children(self.job_views(4, true, cx));
+            .children(self.job_views(4, true, cx))
+            .children(self.upload_views(cx));
         let drawer = narrow && self.drawer == Drawer::Open;
         div()
             .size_full()

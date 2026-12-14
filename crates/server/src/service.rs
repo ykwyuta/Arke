@@ -34,6 +34,7 @@ pub struct Service {
     searches: Mutex<HashMap<u64, Search>>,
     next_search: AtomicU64,
     pub(crate) terminals: crate::terminals::Terminals,
+    pub(crate) uploads: crate::uploads::Uploads,
 }
 
 impl Service {
@@ -68,6 +69,7 @@ impl Service {
             searches: Mutex::default(),
             next_search: AtomicU64::new(1),
             terminals: crate::terminals::Terminals::new(true),
+            uploads: crate::uploads::Uploads::default(),
         })
     }
 

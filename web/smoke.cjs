@@ -49,7 +49,7 @@ const assert = require('node:assert/strict');
     await page.keyboard.type('content:needle');
     await wait(() => replies.some(reply => reply.Ok?.kind === 'search' && !reply.Ok.data.searching && reply.Ok.data.entries.some(entry => entry.name === 'report10.txt')));
     // The browser file goes directly to the native service, without entering WASM memory.
-    const upload = page.waitForResponse(response => response.url().includes('/api/upload?') && response.status() === 201);
+    const upload = page.waitForResponse(response => /\/api\/uploads\/[0-9a-f]+$/.test(response.url()) && response.request().method() === 'POST' && response.status() === 201);
     await page.locator('#arke-upload').setInputFiles({ name: 'Browser-upload.txt', mimeType: 'text/plain', buffer: Buffer.from('browser upload') });
     await upload;
     await page.screenshot({ path: '/tmp/arke-rust-desktop.png', fullPage: true });
