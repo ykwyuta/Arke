@@ -19,7 +19,7 @@
 //!   the scan is reported, never written over.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use arke_core::fs::Fs;

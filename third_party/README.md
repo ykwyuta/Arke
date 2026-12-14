@@ -602,6 +602,30 @@ except for:
   both. Not kept by `cargo xtask gpui-patches`: compare the copy with the crates.io package of
   the same version by hand.
 
+## russh 0.66.1
+
+The SSH library (Apache-2.0) behind SFTP in `arke-remote`, unchanged except for a `rustcrypto`
+feature that takes the place of `ring` or `aws-lc-rs`, so SSH needs no C or assembly:
+
+- `src/rustcrypto.rs` (new): the few `ring` items russh uses, on RustCrypto crates.
+  `aead` wraps aes-gcm's AES-128-GCM and AES-256-GCM (`aes128-gcm@openssh.com`,
+  `aes256-gcm@openssh.com`), and `chacha20_poly1305_openssh` is OpenSSH's
+  `chacha20-poly1305@openssh.com` on chacha20 and poly1305: the second half of the 64-byte key
+  encrypts the packet length, the first half the payload and the Poly1305 key, and the tag is
+  checked in constant time before anything is decrypted. `error::Unspecified` is ring's
+  opaque error.
+- `Cargo.toml`: the `rustcrypto` feature and its optional `aes-gcm`, `chacha20` and `poly1305`
+  dependencies; the examples, tests, benches and dev-dependencies are left out of the copy.
+- `src/lib.rs`, `src/lib_inner.rs`, `src/helpers.rs`, `src/cipher/mod.rs`, `src/cipher/gcm.rs`,
+  `src/cipher/chacha20poly1305.rs`: `rustcrypto` accepted wherever `ring` was, and the imports
+  taken from `crate::rustcrypto`.
+
+Checked against OpenSSH 9.6 sshd with each cipher forced in turn
+(`live_tests::an_rsa_key_signs_in_to_openssh`) and with russh's own server in the SFTP tests.
+Upstream russh needs `ring` or `aws-lc-rs`; drop this copy if it gains a RustCrypto backend. Not
+kept by `cargo xtask gpui-patches`: compare the copy with the crates.io package of the same
+version by hand.
+
 ## gpui-pre 0.3.14
 
 Zed's GPUI (Apache-2.0), unchanged except for:

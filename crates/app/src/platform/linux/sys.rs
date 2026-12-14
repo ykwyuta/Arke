@@ -2,6 +2,7 @@
 //! ported; the glob takes `unported/sys.rs`'s stand-ins for the rest, which the names here shadow.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
 use std::time::SystemTime;
 
 pub(crate) use super::super::unported::sys::*;

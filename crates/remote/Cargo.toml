@@ -14,12 +14,27 @@ parking_lot.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 rust-i18n.workspace = true
-# SSH/SFTP in pure Rust (Apache-2.0). `ring` instead of the default aws-lc-rs (no C toolchain
-# needed); no `rsa` feature: the rsa crate has an unfixed timing advisory (RUSTSEC-2023-0071),
-# so RSA key files are signed with through ring (`rsa_key.rs`). Both already come with russh.
-russh = { version = "0.65", default-features = false, features = ["ring", "flate2"] }
-ring = "0.17"
-num-bigint = "0.5"
+# SSH/SFTP in pure Rust (Apache-2.0), on RustCrypto throughout: the patched copy in
+# third_party/russh adds a `rustcrypto` backend for its AES-GCM and chacha20-poly1305 ciphers,
+# so no C library (ring, aws-lc) is built. RSA keys are signed with `rsa` 0.10, whose
+# constant-time arithmetic fixes RUSTSEC-2023-0071 (`rsa_key.rs`).
+russh = { version = "0.66", default-features = false, features = [
+    "rustcrypto",
+    "flate2",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "cipher-aes-cbc",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "kex-mlkem-nistp",
+    "key-ecdsa",
+    "key-mldsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
+] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 russh-sftp = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
 # PROPFIND responses

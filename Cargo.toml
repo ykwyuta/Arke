@@ -271,6 +271,8 @@ accesskit_windows = { path = "third_party/accesskit_windows" }
 # The COMPOUND_TEXT decoder of GPUI's X11 input method client: it read only UTF-8 segments and
 # zed-xim panicked on the rest, so typing Chinese with ibus on X11 ended Arke.
 xim-ctext = { path = "third_party/xim-ctext" }
+# AES-GCM and chacha20-poly1305 on RustCrypto instead of ring (third_party/README.md).
+russh = { path = "third_party/russh" }
 
 # Fast browser iterations; production builds can use release-fast.
 [profile.web-dev]
