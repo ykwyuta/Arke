@@ -22,6 +22,7 @@ use crate::{Client, transport::Fetch};
 mod chrome;
 mod context_menu;
 mod home;
+mod password;
 use home::HOME;
 mod dnd;
 pub(crate) use chrome::format_size;
@@ -141,6 +142,10 @@ struct Browser {
     context_menu: Option<context_menu::ContextMenu>,
     /// The Home page's recent visits, once loaded.
     recent: Option<Vec<arke_protocol::RecentVisit>>,
+    /// Extractions started here, by job, until they end.
+    extractions: std::collections::HashMap<u64, password::Extraction>,
+    /// The sheet asking for an archive's password.
+    password_ask: Option<password::PasswordAsk>,
     /// Takes files dropped from the computer onto the page.
     _file_drops: Option<Closure<dyn FnMut(web_sys::DragEvent)>>,
 }
@@ -188,6 +193,8 @@ impl Browser {
             terminal: None,
             context_menu: None,
             recent: None,
+            extractions: std::collections::HashMap::new(),
+            password_ask: None,
             _file_drops: Self::listen_for_file_drops(cx),
         };
         browser.add_tab(window, cx);
@@ -646,6 +653,7 @@ impl Browser {
                                     this.load(tab, 1, cx);
                                 }
                             }
+                            this.ask_passwords(&jobs, cx);
                             this.jobs = jobs;
                             cx.notify();
                         }
@@ -1075,7 +1083,7 @@ impl Browser {
         }
     }
     /// The panels open over the list: settings, tools, jobs, properties, connections, conflicts.
-    fn open_panels(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn open_panels(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .flex()
             .flex_col()
@@ -1093,6 +1101,7 @@ impl Browser {
             .when_some(self.properties.as_ref(), |view, properties| {
                 view.child(Self::properties_panel(properties, cx))
             })
+            .children(self.password_view(window, cx))
             .when_some(self.connections.clone(), gpui::ParentElement::child)
             .when_some(self.conflicts.clone(), gpui::ParentElement::child)
     }
@@ -1417,7 +1426,7 @@ impl Render for Browser {
             .when_some(self.preview.clone(), |view, panel| {
                 view.child(Self::preview_view(panel, narrow, cx))
             });
-        let open_panels = self.open_panels(cx);
+        let open_panels = self.open_panels(window, cx);
         let gap = theme::paper_gap();
         let paper = div()
             .flex()

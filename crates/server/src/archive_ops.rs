@@ -3,7 +3,10 @@ use crate::{jobs, root::Root};
 use arke_platform::types::{OpOutcome, OpProgress, Undo};
 use arke_protocol::Operation;
 use std::{
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 type Result = std::result::Result<(OpOutcome, Option<Undo>), String>;
@@ -16,6 +19,7 @@ pub(crate) fn execute(
     operation: &Operation,
     progress: &Arc<OpProgress>,
     partial: &mut Option<Undo>,
+    needs_password: &AtomicBool,
 ) -> Option<Result> {
     Some(match operation {
         Operation::Compress { paths, destination } => compress(root, paths, destination, progress),
@@ -30,6 +34,7 @@ pub(crate) fn execute(
             password.as_ref().map(|s| s.0.as_str()),
             progress,
             partial,
+            needs_password,
         ),
         Operation::Verify { source, copy } => verify(root, source, copy, progress),
         _ => return None,
@@ -78,6 +83,7 @@ fn extract(
     password: Option<&str>,
     progress: &OpProgress,
     partial: &mut Option<Undo>,
+    needs_password: &AtomicBool,
 ) -> Result {
     let source = root.resolve(path, true).map_err(message)?;
     let destination = root.resolve(destination, true).map_err(message)?;
@@ -105,6 +111,16 @@ fn extract(
         },
     );
     let summary = summary.map_err(|error| {
+        if matches!(
+            error,
+            arke_core::archive::ArchiveError::Encrypted
+                | arke_core::archive::ArchiveError::WrongPassword
+        ) {
+            // The folder was absent before: what is in it now came from this attempt, and the
+            // next one, with the password, extracts it all again into the same folder.
+            needs_password.store(true, Ordering::Relaxed);
+            let _ = std::fs::remove_dir_all(&destination);
+        }
         if destination.exists() {
             *partial = Some(Undo::Remove(vec![destination.clone()]));
         }

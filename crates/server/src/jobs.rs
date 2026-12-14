@@ -17,6 +17,8 @@ struct Record {
     operation: Option<Operation>,
     planned: Option<SettledOp>,
     undone: AtomicBool,
+    /// The extraction failed for want of the archive's password.
+    needs_password: AtomicBool,
     state: Mutex<(JobState, Option<String>, Option<Undo>)>,
 }
 
@@ -187,6 +189,7 @@ impl Jobs {
                     Work::Plain(_) => None,
                 },
                 undone: AtomicBool::new(false),
+                needs_password: AtomicBool::new(false),
                 state: Mutex::new((JobState::Queued, None, None)),
             }),
         );
@@ -215,6 +218,7 @@ impl Jobs {
                     error: state.1.clone(),
                     can_undo: state.2.is_some(),
                     can_redo: record.undone.load(Ordering::Relaxed),
+                    needs_password: record.needs_password.load(Ordering::Relaxed),
                     done: record.progress.work_done.load(Ordering::Relaxed),
                     total: record.progress.work_total.load(Ordering::Relaxed),
                     bytes: record.progress.bytes.load(Ordering::Relaxed),
@@ -435,7 +439,13 @@ fn execute(
         };
     }
     let mut partial = None;
-    if let Some(result) = crate::archive_ops::execute(root, &operation, progress, &mut partial) {
+    if let Some(result) = crate::archive_ops::execute(
+        root,
+        &operation,
+        progress,
+        &mut partial,
+        &current.needs_password,
+    ) {
         if result.is_err() {
             current.state.lock().2 = partial;
         }

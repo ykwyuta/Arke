@@ -465,6 +465,10 @@ pub struct Job {
     pub can_undo: bool,
     /// This job was undone and may be repeated.
     pub can_redo: bool,
+    /// An extraction failed for want of the archive's password (none or a wrong one given):
+    /// repeating it with the password can succeed.
+    #[serde(default)]
+    pub needs_password: bool,
 }
 
 /// Job lifecycle, separate from UI labels.

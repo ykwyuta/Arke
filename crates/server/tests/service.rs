@@ -161,6 +161,46 @@ fn linux_names_may_hold_colons_and_backslashes() {
     );
 }
 
+/// An extraction that needs the archive's password says so, and leaves no folder behind, so
+/// it can be repeated with the password into the same folder.
+#[test]
+fn extraction_asks_for_a_password() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("a.txt"), "hello").unwrap();
+    let service = service(temp.path());
+    let zip = finish(
+        &service,
+        Operation::Compress {
+            paths: vec!["/a.txt".into()],
+            destination: "/secret.zip".into(),
+        },
+    );
+    assert_eq!(zip.state, JobState::Done, "{:?}", zip.error);
+    // Mark the entry encrypted, as an encrypting zip tool does.
+    let path = temp.path().join("secret.zip");
+    let mut bytes = std::fs::read(&path).unwrap();
+    for (signature, flags_at) in [(0x0403_4b50_u32, 6), (0x0201_4b50, 8)] {
+        let at = bytes
+            .windows(4)
+            .position(|w| w == signature.to_le_bytes())
+            .unwrap();
+        bytes[at + flags_at] |= 1;
+    }
+    std::fs::write(&path, bytes).unwrap();
+    let extract = finish(
+        &service,
+        Operation::Extract {
+            path: "/secret.zip".into(),
+            destination: "/out".into(),
+            password: None,
+        },
+    );
+    assert_eq!(extract.state, JobState::Failed);
+    assert!(extract.needs_password);
+    assert!(!temp.path().join("out").exists());
+    assert!(!zip.needs_password);
+}
+
 #[test]
 fn native_copy_move_rename_and_undo_do_not_overwrite() {
     let temp = tempfile::tempdir().unwrap();

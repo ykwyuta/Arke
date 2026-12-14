@@ -79,14 +79,7 @@ impl Browser {
                         &format!("{}/Extracted", folder.trim_end_matches('/')),
                     )
                 {
-                    self.operate(
-                        Operation::Extract {
-                            path: path.clone(),
-                            destination,
-                            password: None,
-                        },
-                        cx,
-                    );
+                    self.extract(path.clone(), destination, None, cx);
                 }
             }
             "verify" => {
