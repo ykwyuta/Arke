@@ -6,7 +6,7 @@
 
 - Windows／Linuxに対応し、サーバーとクライアントをRustで実装する。ブラウザ側はGPUIをWebAssemblyにコンパイルし、既存エンジン・モデルを共有する。
 - 認証はCloudflare Access側で行う。アプリのログイン機能は追加しない。
-- 「ターミナルで開く」は、VS Codeのように**ブラウザ内に表示するターミナル**で対応する。現在は未実装。
+- 「ターミナルで開く」は、VS Codeのように**ブラウザ内に表示するターミナル**で対応する（実装済み。下記の優先度0を参照）。
 - **「既定アプリで開く」は対応対象外**。ブラウザ端末またはサーバーの既定アプリを起動する機能は実装しない。
 - それ以外のネイティブ機能は対応状況を確認して同等化する。依存クレートをリンクしただけで実装済みと扱わない。
 
@@ -23,11 +23,22 @@
 
 ## 優先度0：ブラウザ内ターミナル
 
-- [ ] RustサーバーにLinux PTY／Windows ConPTYのセッションを実装する。
-- [ ] Rust/WASMクライアントにターミナルペインを実装し、現在のフォルダーから開けるようにする。外部ターミナルの起動で代替しない。
-- [ ] 入出力、サイズ変更、制御文字、Ctrl+C、コピー／ペースト、フォーカス移動、複数セッション、終了・切断・再接続時のプロセス寿命を定義する。
-- [ ] 同一オリジンの通信とCloudflare Accessを通して操作できることを確認する。追加のアプリ認証は設けない。
-- [ ] 両OSで対話シェルと全画面ターミナルアプリを実際のブラウザから操作して検証する。
+仕様（キー、コピー／ペースト、寿命、セキュリティ）は[README](README.md)の「Embedded terminal」に記載。
+
+- [x] RustサーバーにLinux PTY／Windows ConPTYのセッションを実装する（`portable-pty`、[セッション](../crates/server/src/terminals.rs)、[WebSocket](../crates/server/src/terminal_socket.rs)）。出力1 MiBを保持して再接続時に再送する。`--no-terminal`で無効化できる。
+- [x] Rust/WASMクライアントにターミナルペインを実装し、現在のフォルダーから開けるようにする（ツールバーの「Terminal」、Ctrl+`、Ctrl+Shift+`で追加）。外部ターミナルは起動しない。
+- [x] 入出力、サイズ変更、制御文字、Ctrl+C、コピー／ペースト、IME、フォーカス移動、複数セッション（タブ）、終了・切断・再接続時のプロセス寿命を定義して実装する。
+  - 接続のないセッションは30分で終了する。終了済みセッションは10分間一覧に残る。上限は16セッション。
+  - LinuxではClose時にセッション内の全プロセスへSIGHUP、続いてSIGKILLを送る。
+  - ConPTY起動時のカーソル位置問い合わせにはサーバーが応答する。再送された出力内の問い合わせにクライアントは応答しない。
+  - ロケール未設定のサーバーでは`LANG=C.UTF-8`を設定する。未設定だと日本語入力がreadlineのMetaキーとして解釈される。
+- [x] WebSocketは同一オリジン（`Origin`と`Host`／`X-Forwarded-Host`の一致）のみ受け付ける。追加のアプリ認証は設けない。
+- [ ] Cloudflare Access／cloudflared経由で、実環境のWebSocket接続と再接続を確認する。
+- [x] Linuxで、対話シェル、Ctrl+C、日本語入力、履歴、vi、ペースト、範囲選択コピー、リサイズ、リロード後の再接続、非表示を実ブラウザ（Chromium）で検証する（`web/terminal-smoke.cjs`）。
+- [ ] Windowsで、PowerShell／cmdと全画面アプリ（例：`edit`、`vim`）を実ブラウザで操作して検証する。
+  - ConPTYの入出力・リサイズ・終了コードは統合テスト（`crates/server/tests/terminal.rs`）でCIが確認する。
+  - Close時、シェルが起動したコンソール外のプロセスまで終了するかは未確認。
+- [ ] 全画面アプリへのマウスイベント送信、ドックの高さ変更、フォント設定は未対応。
 
 ## 優先度1：操作と転送の不足・不整合
 
@@ -90,6 +101,11 @@
 
 Officeは元アプリ同様のテキスト主体のOOXMLプレビューで、旧DOC／XLS／PPTやOpenDocumentには未対応。RAWは埋め込みJPEGでありセンサーデータの現像は行わない。これらは既存機能の制約として区別する。
 
+ブラウザ内ターミナルの追加分も確認済み。
+- `cargo fmt --all --check`、サーバー／プロトコルのClippy（Linux、およびWindowsターゲットのテスト込み）、WASMクライアントのClippyが成功した。
+- ネイティブテストが成功した。キー変換・ペースト・問い合わせ応答・選択・色のユニットテスト8件、PTYの統合テスト3件、サーバーのユニットテストを含む。
+- Chromiumでの`web/terminal-smoke.cjs`が2回連続で成功した。
+
 完了には上記の不足を解消し、ネイティブ全機能との対応表について両OSで受け入れ確認が必要。ブラウザ内ターミナルも対象に含める。
 
 ## 主な実装入口
@@ -98,3 +114,4 @@ Officeは元アプリ同様のテキスト主体のOOXMLプレビューで、旧
 - [型付きプロトコル](../crates/protocol/src/lib.rs)、[設定・索引状態](../crates/protocol/src/workspace.rs)
 - [サービス](../crates/server/src/service.rs)、[操作キュー・Undo](../crates/server/src/jobs.rs)、[ルート検証](../crates/server/src/root.rs)
 - [索引・設定](../crates/server/src/workspace.rs)、[訪問履歴](../crates/server/src/history.rs)、[受け入れテスト](../crates/server/tests/parity.rs)
+- ターミナル：[サーバーのセッション](../crates/server/src/terminals.rs)、[WebSocket](../crates/server/src/terminal_socket.rs)、[プロトコル](../crates/protocol/src/terminal.rs)、[パネル](../crates/client/src/terminal.rs)、[エミュレーター・キー変換](../crates/client/src/terminal_core.rs)、[統合テスト](../crates/server/tests/terminal.rs)

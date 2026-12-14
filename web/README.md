@@ -85,6 +85,12 @@ same-origin request header. File downloads are attachments with a sandbox CSP. U
 stream to temporary files, have a 64 MiB limit, and publish without overwriting existing
 files. Cloudflare plan limits also apply.
 
+The embedded terminal runs shells **as the server's user** with that user's whole access,
+beyond the export. Everyone Access lets in can use it; start the server with `--no-terminal`
+when they shouldn't. Its WebSocket accepts only pages of the same origin (`Origin` must match
+`Host`, or `X-Forwarded-Host` behind a proxy), so another site can't drive a shell through a
+signed-in browser; cloudflared passes WebSockets through without extra settings.
+
 Symlinks and junctions are not exported. This is an HTTP export boundary, not an OS sandbox:
 local writers must be trusted, especially when replacing directories, creating hard links,
 changing mount points or modifying the export concurrently.
@@ -104,7 +110,8 @@ A compiled dependency alone does not make its features available remotely.
 | Preview | Selectable native highlighted text, Markdown, DOCX/XLSX/PPTX variants, images/embedded-JPEG RAW, paged PDF, archive listing and browser audio/video controls | Remaining native preview commands/formats, find and full-file text paging |
 | Places | Explicit local export, SFTP/WebDAV saved locations, connect/reconnect/disconnect/remove, credentials and observed SSH host-key confirmation | Device support and remaining native connection settings |
 | Settings | Persistent theme/view preferences, favorites, sessions, named workspaces and shelf; native properties and SHA-256 | Complete native settings, localization and accessibility checks |
-| OS integration | Server uses its host's native file engine | Embedded browser terminal and supported host features with explicit capability negotiation; default-application opening is excluded |
+| Terminal | Embedded terminal in the browser: shells in a Linux PTY or Windows ConPTY on the server, opened in the current folder, several as tabs, kept across reloads (`terminal` capability) | Mouse reporting to full-screen programs, a resizable dock and configurable font |
+| OS integration | Server uses its host's native file engine | Supported host features with explicit capability negotiation; default-application opening is excluded |
 
 The browser has one top-level GPUI window. Native popup/Quick Look window behavior must
 be adapted into that window; the browser backend explicitly refuses a second top-level
@@ -116,9 +123,43 @@ forgets undo/redo metadata while keeping files. Eight bounded workers use the or
 physical-drive queue; jobs sharing a drive or remote origin wait their turn.
 Directory watch leases expire after 60 seconds without client polling. There are at most 16 retained searches; clients cancel completed/superseded searches.
 Local conflicts use the same scan/settle planner as desktop, with explicit keep-both/replace/skip choices and metadata checks before replacement. Folder merges and copy-to-own-folder follow the native rules. Partial native operations retain their undo metadata and report errors.
-There is currently no browser terminal; the planned integration is an embedded terminal,
-not an external application launcher. Default-application opening is out of scope.
+Opening a terminal shows an embedded terminal in the page (below); it doesn't start an
+application on either computer. Default-application opening is out of scope.
 Shell extensions are not currently exposed.
+
+## Embedded terminal
+
+Terminal in the toolbar, or Ctrl+`, opens a shell in the active pane's folder in a dock under
+the panes and gives it the keyboard; Ctrl+` again hides it and gives the keyboard back to the
+files. Ctrl+Shift+` or New terminal opens another shell, as a tab. The shell runs on the
+**server**: `$SHELL` (else `/bin/sh`) in a Linux PTY, PowerShell 7, Windows PowerShell or
+`cmd` in a Windows ConPTY, with `TERM=xterm-256color`, and `LANG=C.UTF-8` when the server has
+no locale. Remote (SFTP/WebDAV) folders can't be opened in a terminal.
+
+- **Screen:** an xterm-compatible emulator (`vt100`) in the WASM client: 256 and 24-bit
+  colors, the alternate screen of full-screen programs (vi, less, htop), Japanese and other
+  wide characters over two cells, window titles as the tab name, 5,000 lines of scrollback
+  (wheel, or Shift+PageUp/PageDown; on full-screen programs the wheel sends arrow keys).
+  Bold is drawn in bright colors; there is one font weight and no italic.
+- **Keys:** xterm's encodings, including Ctrl, Alt (Meta) and application cursor keys. IME
+  text is composed at the cursor. Ctrl+C interrupts, or copies when text is selected with
+  the mouse; Ctrl+Shift+C (Cmd+C) always copies. Ctrl+V, Ctrl+Shift+V and Cmd+V paste,
+  bracketed when the program asks for it. Programs can copy to the clipboard (OSC 52).
+  Shortcuts the browser keeps (Ctrl+W, Ctrl+T, Ctrl+N, Ctrl+Tab) stay the browser's, and
+  Ctrl+V can't be sent to the shell as a key.
+- **Lifetime:** a shell outlives its page. Reloading, or a dropped connection, reattaches
+  (retrying with backoff) and the server replays the last 1 MiB of output, so the screen
+  comes back; questions in the replay aren't answered twice. A shell no page has been
+  attached to for 30 minutes is ended. An exited shell stays listed, with its exit code, for
+  10 minutes. At most 16 sessions exist. Close terminal ends the shell; on Linux every
+  process of its session gets SIGHUP, then SIGKILL half a second later. On Windows the shell
+  process is ended.
+- **Not yet:** programs don't receive mouse events (the mouse selects text), and the dock
+  has a fixed height.
+
+The RPC opens, lists and closes sessions (`terminal_open`, `terminal_list`,
+`terminal_close`); each session's input, output and size go over
+`/api/terminal/{id}?since=N` (`crates/protocol/src/terminal.rs`).
 
 ## Office / RAW previews and remote connections
 
@@ -188,6 +229,16 @@ The test uploads `Documents/Browser-upload.txt`; use a fresh fixture for each ru
 actual GPUI mouse/keyboard input, native sorting, native content search, preview, streamed
 upload, browser exceptions and a mobile viewport. It uses the unoptimized development
 WASM build; production deployment should use an optimized WASM build.
+
+`web/terminal-smoke.cjs` drives the embedded terminal through Chromium: typing, Ctrl+C,
+Japanese input, history, vi, paste, mouse selection and copy, resizing, reattaching after a
+reload and hiding. Start a Linux server with bash on a fresh, **empty** export (the test
+writes files into it and expects no other terminal session), then run:
+
+```sh
+SHELL=/bin/bash cargo run --profile web-dev -p arke-server -- --root /tmp/arke-terminal --listen 127.0.0.1:3000 --assets web/dist
+ARKE_WEB_URL=http://127.0.0.1:3000/ ARKE_TERMINAL_ROOT=/tmp/arke-terminal node web/terminal-smoke.cjs
+```
 
 The Source button links to the fork's source. Set `ARKE_WEB_SOURCE_URL` when building a
 modified deployment to point to its corresponding source revision. The font copyright

@@ -13,10 +13,12 @@ mod conflicts;
 pub use conflicts::*;
 mod connections;
 mod preview;
+mod terminal;
 mod tools;
 mod workspace;
 pub use connections::*;
 pub use preview::*;
+pub use terminal::*;
 pub use tools::*;
 pub use workspace::*;
 
@@ -35,6 +37,22 @@ pub struct Request {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Command {
+    /// Start a shell in a pseudo-terminal, in a local folder of the export.
+    TerminalOpen {
+        /// Export-relative folder to start in.
+        path: String,
+        /// Initial columns.
+        cols: u16,
+        /// Initial rows.
+        rows: u16,
+    },
+    /// List the terminal sessions, running and ended.
+    TerminalList,
+    /// End a session's shell (and what it started) and forget the session.
+    TerminalClose {
+        /// Session handle.
+        terminal: u64,
+    },
     /// Record a user opening a local file or visiting a local folder.
     Visit {
         /// Export-relative location.
@@ -289,6 +307,10 @@ pub struct Response {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
+    /// A terminal session that was opened.
+    Terminal(TerminalInfo),
+    /// Terminal sessions.
+    Terminals(Vec<TerminalInfo>),
     /// Native file metadata.
     Properties(Properties),
     /// Directory change versions.

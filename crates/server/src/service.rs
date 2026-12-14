@@ -33,6 +33,7 @@ pub struct Service {
     pub(crate) connections: Arc<Connections>,
     searches: Mutex<HashMap<u64, Search>>,
     next_search: AtomicU64,
+    pub(crate) terminals: crate::terminals::Terminals,
 }
 
 impl Service {
@@ -66,7 +67,40 @@ impl Service {
             root,
             searches: Mutex::default(),
             next_search: AtomicU64::new(1),
+            terminals: crate::terminals::Terminals::new(true),
         })
+    }
+
+    /// The embedded terminal's sessions (`terminals.rs`).
+    fn terminal(&self, command: Command) -> Result<Reply, Failure> {
+        match command {
+            Command::TerminalOpen { path, cols, rows } => {
+                if path.starts_with(PREFIX) {
+                    return Err(Failure::new(
+                        "terminal",
+                        "Terminals open in folders of this server, not of a connection",
+                    ));
+                }
+                let dir = self.root.resolve(&path, false).map_err(io_failure)?;
+                let virtual_path = self.root.virtual_path(&dir).map_err(io_failure)?;
+                self.terminals
+                    .open(&dir, virtual_path, cols, rows)
+                    .map(Reply::Terminal)
+            }
+            Command::TerminalList => self.terminals.list().map(Reply::Terminals),
+            Command::TerminalClose { terminal } => {
+                self.terminals.close(terminal)?;
+                Ok(Reply::Done)
+            }
+            _ => Err(Failure::new("terminal", "Not a terminal command")),
+        }
+    }
+
+    /// Turn the embedded terminal off: no shell can be started from the browser.
+    #[must_use]
+    pub fn without_terminals(mut self) -> Self {
+        self.terminals = crate::terminals::Terminals::new(false);
+        self
     }
 
     /// Execute on a background worker, never on a UI or async runtime thread.
@@ -84,6 +118,9 @@ impl Service {
 
     fn execute(&self, command: Command) -> Result<Reply, Failure> {
         match command {
+            command @ (Command::TerminalOpen { .. }
+            | Command::TerminalList
+            | Command::TerminalClose { .. }) => self.terminal(command),
             Command::Visit { path } => self.workspace.visit(&self.root, &path),
             Command::ForgetVisits => self.workspace.forget_visits(),
             Command::ClearJobs => {
@@ -135,7 +172,7 @@ impl Service {
                 let local = self.preview_path(&path)?;
                 crate::rich_preview::pdf(&local, page)
             }
-            Command::Capabilities => Ok(Self::capabilities()),
+            Command::Capabilities => Ok(self.capabilities()),
             Command::List {
                 path,
                 query,
@@ -191,7 +228,7 @@ impl Service {
         }
     }
 
-    fn capabilities() -> Reply {
+    fn capabilities(&self) -> Reply {
         let mut capabilities = Capabilities {
             protocol: VERSION,
             os: std::env::consts::OS.into(),
@@ -230,6 +267,9 @@ impl Service {
             .map(String::from)
             .into(),
         };
+        if self.terminals.enabled() {
+            capabilities.features.push("terminal".into());
+        }
         #[cfg(windows)]
         capabilities.features.push("pdf_preview".into());
         #[cfg(target_os = "linux")]

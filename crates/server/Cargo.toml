@@ -18,7 +18,7 @@ image.workspace = true
 serde_json.workspace = true
 arke-protocol.workspace = true
 arke-formats.workspace = true
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["fs", "set-header", "limit"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "signal", "sync", "io-util", "fs"] }
 serde.workspace = true
@@ -29,12 +29,21 @@ env_logger.workspace = true
 percent-encoding.workspace = true
 tempfile.workspace = true
 futures-util = "0.3"
+# The embedded terminal's pseudo-terminals: Linux PTYs and Windows ConPTY (wezterm's; pure Rust)
+portable-pty = "0.9"
+flume.workspace = true
 tower = { version = "0.5", features = ["util"] }
+
+# Ending every process a closed terminal's shell started (`terminals.rs`)
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 arke-remote = { workspace = true, features = ["test-support"] }
 arke-formats = {workspace=true,features=["test-support"]}
 http-body-util = "0.1"
+# The terminal's WebSocket, driven as a browser would (the version axum's `ws` uses)
+tokio-tungstenite = "0.29"
 
 [lints]
 workspace = true

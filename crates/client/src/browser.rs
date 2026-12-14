@@ -22,6 +22,7 @@ mod keys;
 mod live;
 mod photos;
 mod state;
+mod terminal;
 mod tools;
 mod views;
 
@@ -115,6 +116,7 @@ struct Browser {
     indexed: bool,
     index_status: Option<arke_protocol::IndexStatus>,
     upload_picker: Option<UploadPicker>,
+    terminal: Option<terminal::TerminalDock>,
 }
 
 fn parent(path: &str) -> String {
@@ -170,9 +172,11 @@ impl Browser {
             indexed: false,
             index_status: None,
             upload_picker: Self::make_upload_picker(cx),
+            terminal: None,
         };
         browser.add_tab(window, cx);
         browser.restore_state(window, cx);
+        browser.restore_terminals(cx);
         browser.poll(cx);
         browser
     }
@@ -1110,6 +1114,8 @@ impl Browser {
                 this.load(this.tab, this.active, cx);
                 cx.notify();
             })),
+            Button::new("terminal", "Terminal")
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
             Button::new("split", "Split").on_click(cx.listener(|this, _, _, cx| {
                 this.tabs[this.tab].split = !this.tabs[this.tab].split;
                 this.active = 0;
@@ -1193,6 +1199,15 @@ impl Browser {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal_key(event, window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        // Keys the terminal didn't take (paste, text) are the shell's, not the file list's.
+        if self.terminal_focused(window, cx) {
+            return;
+        }
         if let Some(panel) = self.conflicts.as_ref() {
             if event.keystroke.key == "escape" {
                 panel.update(cx, |panel, cx| panel.submit(false, cx));
@@ -1314,6 +1329,13 @@ impl Render for Browser {
             .when_some(self.preview.clone(), |view, panel| {
                 view.child(Self::preview_view(panel, cx))
             })
+            .when_some(
+                self.terminal
+                    .as_ref()
+                    .filter(|dock| dock.shown)
+                    .map(|dock| dock.panel.clone()),
+                gpui::ParentElement::child,
+            )
             .child(
                 div()
                     .px_4()

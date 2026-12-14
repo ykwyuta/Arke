@@ -11,6 +11,8 @@ mod remote_transfer;
 mod rich_preview;
 mod root;
 mod service;
+mod terminal_socket;
+mod terminals;
 mod transfer;
 mod watches;
 mod workspace;
@@ -35,6 +37,7 @@ pub fn router(service: Arc<Service>, assets: &std::path::Path) -> Router {
         .route("/api/file", get(transfer::download))
         .route("/api/media", get(media::stream))
         .route("/api/upload", post(transfer::upload))
+        .route("/api/terminal/{id}", get(terminal_socket::attach))
         .fallback_service(ServeDir::new(assets))
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(SetResponseHeaderLayer::if_not_present(
