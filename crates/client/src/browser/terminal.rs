@@ -67,6 +67,16 @@ impl Browser {
     /// Ctrl+Shift+`: another shell, in the active pane's folder.
     pub(super) fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.terminal_folder();
+        self.new_terminal_at(path, window, cx);
+    }
+
+    /// Another shell, in `path` (the context menu's "Open terminal here").
+    pub(super) fn new_terminal_at(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let existed = self.terminal.is_some();
         let panel = self.terminal_panel(vec![], Some(path.clone()), cx);
         if existed {

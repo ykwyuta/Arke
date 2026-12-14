@@ -76,24 +76,7 @@ impl Browser {
             (true, "c") => self.copy(false, cx),
             (true, "x") => self.copy(true, cx),
             (true, "v") => self.paste(cx),
-            (true, "z" | "y") => {
-                let redo = key == "y" || modifiers.shift;
-                if let Some(job) = self
-                    .jobs
-                    .iter()
-                    .rev()
-                    .find(|j| if redo { j.can_redo } else { j.can_undo })
-                {
-                    self.operate(
-                        if redo {
-                            Operation::Redo { job: job.id }
-                        } else {
-                            Operation::Undo { job: job.id }
-                        },
-                        cx,
-                    );
-                }
-            }
+            (true, "z" | "y") => self.undo_redo(key == "y" || modifiers.shift, cx),
             (false, "space" | "enter") => self.preview_selected(cx),
             (false, "f2") => self.prompt("rename", cx),
             (false, "delete") if modifiers.shift => self.file_tool("delete", cx),

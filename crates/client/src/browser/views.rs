@@ -39,7 +39,12 @@ impl Browser {
         })
         .detach();
     }
-    fn select_column_file(&mut self, index: usize, item: &Entry, cx: &mut Context<Self>) {
+    pub(super) fn select_column_file(
+        &mut self,
+        index: usize,
+        item: &Entry,
+        cx: &mut Context<Self>,
+    ) {
         let folder = parent(&item.path);
         if self.tabs[self.tab].panes[index].listing.path == folder {
             let pane = &mut self.tabs[self.tab].panes[index];
@@ -184,6 +189,13 @@ impl Browser {
                         }))
                     }),
             )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener({
+                    let item = item.clone();
+                    move |this, event, window, cx| this.item_menu(index, &item, event, window, cx)
+                }),
+            )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 this.active = index;
@@ -303,8 +315,17 @@ impl Browser {
                                 .border_color(theme::line())
                                 .children(listing.entries.iter().enumerate().map(|(row, entry)| {
                                     let item = entry.clone();
+                                    let menu_item = entry.clone();
                                     div()
                                         .id(("column-item", row))
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Right,
+                                            cx.listener(move |this, event, window, cx| {
+                                                this.item_menu(
+                                                    index, &menu_item, event, window, cx,
+                                                );
+                                            }),
+                                        )
                                         .flex()
                                         .gap_2()
                                         .h_9()

@@ -19,6 +19,7 @@ use wasm_bindgen::prelude::*;
 use crate::{Client, transport::Fetch};
 
 mod chrome;
+mod context_menu;
 pub(crate) use chrome::format_size;
 mod keys;
 mod live;
@@ -130,6 +131,8 @@ struct Browser {
     index_status: Option<arke_protocol::IndexStatus>,
     upload_picker: Option<UploadPicker>,
     terminal: Option<terminal::TerminalDock>,
+    /// The right-click menu, while it is open.
+    context_menu: Option<context_menu::ContextMenu>,
 }
 
 fn parent(path: &str) -> String {
@@ -190,6 +193,7 @@ impl Browser {
             index_status: None,
             upload_picker: Self::make_upload_picker(cx),
             terminal: None,
+            context_menu: None,
         };
         browser.add_tab(window, cx);
         browser.restore_state(window, cx);
@@ -895,26 +899,47 @@ impl Browser {
                     })
                     .child(div().flex_1()),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event, window, cx| {
+                    this.item_menu(index, &item, event, window, cx);
+                }),
+            )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                window.focus(&this.focus, cx);
-                this.active = index;
-                if event.click_count() == 2 {
-                    this.open(open_item.clone(), cx);
-                    return;
-                }
-                let pane = &mut this.tabs[tab].panes[index];
-                let entries = &pane.listing.entries;
-                let modifiers = event.modifiers();
-                if modifiers.shift {
-                    pane.selected
-                        .extend_to(entries, row, modifiers.control || modifiers.platform);
-                } else if modifiers.control || modifiers.platform {
-                    pane.selected.toggle(entries, row);
-                } else {
-                    pane.selected.select_only(entries, row);
-                }
-                cx.notify();
+                this.click_row(tab, index, row, &open_item, event, window, cx);
             }))
+    }
+
+    /// A click on row `row` of pane `index`: opens it on a double click, else selects it as
+    /// the modifiers say.
+    fn click_row(
+        &mut self,
+        tab: usize,
+        index: usize,
+        row: usize,
+        item: &Entry,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        self.active = index;
+        if event.click_count() == 2 {
+            self.open(item.clone(), cx);
+            return;
+        }
+        let pane = &mut self.tabs[tab].panes[index];
+        let entries = &pane.listing.entries;
+        let modifiers = event.modifiers();
+        if modifiers.shift {
+            pane.selected
+                .extend_to(entries, row, modifiers.control || modifiers.platform);
+        } else if modifiers.control || modifiers.platform {
+            pane.selected.toggle(entries, row);
+        } else {
+            pane.selected.select_only(entries, row);
+        }
+        cx.notify();
     }
 
     fn pane_view(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -937,6 +962,12 @@ impl Browser {
                 cx.listener(move |this, _, _, cx| {
                     this.active = index;
                     cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event, window, cx| {
+                    this.folder_menu(index, event, window, cx);
                 }),
             )
             .child(self.pane_bar(index, window, cx))
@@ -1206,6 +1237,13 @@ impl Browser {
         if self.terminal_focused(window, cx) {
             return;
         }
+        if self.context_menu.is_some() {
+            if event.keystroke.key == "escape" {
+                self.context_menu = None;
+                cx.notify();
+            }
+            return;
+        }
         if let Some(panel) = self.conflicts.as_ref() {
             if event.keystroke.key == "escape" {
                 panel.update(cx, |panel, cx| panel.submit(false, cx));
@@ -1422,6 +1460,7 @@ impl Render for Browser {
                         .child(self.tools_menu(cx)),
                 ))
             })
+            .children(self.context_menu_view(cx))
     }
 }
 
