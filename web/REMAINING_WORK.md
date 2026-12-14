@@ -92,7 +92,8 @@
 | 部分 | 理由・扱い |
 | --- | --- |
 | Quick Lookの動画再生・動画サムネイル（`arke-video-host`、GStreamer。H.264等は`gstreamer1.0-libav`＝FFmpeg経由） | H.264／HEVC／VP9に実用品質のPure Rustデコーダーが存在しない（AV1のrav1dのみ）。別プロセスの任意機能で、未インストールでもArkeは動作しポスターフレームを表示する。Pure Rustデコーダーが成熟したら置き換える |
-| Linux GUIのシステムライブラリ（xkbcommon、xcb、Wayland、Vulkan） | GPUIがOSの描画・入力基盤として利用する。OS機能でありアプリが同梱する依存ではない |
+| Linux GUIのシステムライブラリ（xcb、Wayland、Vulkan） | X11・Wayland・GPUドライバーとの接続口そのもので、Pure Rustでの置き換えは原理的にできない（Wayland・VulkanはGPUIが実行時に読み込み、`arke`がリンクするのはxcbのみ） |
+| キーボード配列（xkbcommon） | Pure Rust実装のkbvm（MIT/Apache-2.0、Jayコンポジターが採用）を評価した。Waylandの配列読み込み・状態管理・Compose（デッドキー）は置き換えられるが、X11から配列を読み込む部分がx11rb 0.14を要求し、GPUIとArkeのx11rb 0.13と合わない。GPUI内の97か所の呼び出しを書き換えると、日本語入力の前後で使うキー処理を実機のX11／Waylandで確認できないまま変えることになるため、今回は見送った。手順：x11rbを0.14に上げる → gpui-pre-linuxの`keyboard`まわりをkbvmの`StateMachine`／`LookupTable`／`ComposeTable`に置き換える → Xvfbとweston（headless）上でキー入力・修飾キー・デッドキー・配列切り替えを確認する |
 | WindowsデスクトップアプリのPDF描画・メディア情報（Windows.Data.Pdf、プロパティシステム） | Windowsに標準で入っているOSのAPIで、追加のCライブラリや外部プログラムではない。`arke.exe`のサイズを増やさないため、デスクトップアプリでは使い続ける。Webサーバーは全OSでhayroを使う（下記） |
 
 - [ ] `THIRD_PARTY_LICENSES.md`を`cargo xtask licenses`（cargo-about）で再生成する。今回は環境にcargo-aboutがなく未実施。`THIRD_PARTY_NOTICES.md`にはSymphonia、hayroと同梱フォント（Foxit）・CMap（Adobe）のライセンスを追記済み。
