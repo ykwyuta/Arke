@@ -8,13 +8,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use arke_protocol::{Command, Reply, TerminalEvent, TerminalInfo, TerminalInput};
-use arke_ui::components::Button;
+use arke_ui::assets::Icon;
+use arke_ui::components::IconButton;
 use arke_ui::theme;
 use gpui::{
     App, Bounds, ClipboardItem, Entity, EntityInputHandler, EventEmitter, FocusHandle, Hsla,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     ScrollEvent, SharedString, Size, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div,
-    point, prelude::*, px, size,
+    point, prelude::*, px, size, svg,
 };
 use wasm_bindgen::prelude::*;
 
@@ -647,12 +648,33 @@ impl TerminalPanel {
             let active = index == self.active;
             div()
                 .id(("terminal-tab", index))
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .when(active, |tab| tab.bg(theme::selection()))
+                .h(theme::h_ctl())
+                .max_w(px(280.))
+                .flex()
+                .items_center()
+                .gap(theme::s_6())
+                .px(theme::s_8())
+                .rounded(theme::r_4())
+                .when(active, |tab| {
+                    tab.bg(theme::wash_strong()).text_color(theme::text())
+                })
+                .when(!active, |tab| tab.hover(|tab| tab.bg(theme::wash())))
                 .cursor_pointer()
-                .child(session.label())
+                .child(
+                    svg()
+                        .flex_none()
+                        .size(theme::icon_sm())
+                        .path(Icon::Terminal.path())
+                        .text_color(theme::text_muted()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(session.label()),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.active = index;
                     window.focus(&this.focus, cx);
@@ -661,17 +683,26 @@ impl TerminalPanel {
         });
         div()
             .flex()
+            .flex_none()
             .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
+            .gap(theme::s_4())
+            .h(theme::h_bar())
+            .px(theme::s_8())
             .border_b_1()
             .border_color(theme::line())
-            .child("Terminal")
-            .children(tabs)
-            .child(div().flex_1().child(self.message.clone()))
+            .text_size(theme::fs_13())
+            .text_color(theme::text_muted())
             .child(
-                Button::new("terminal-new", "New terminal").on_click(cx.listener(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .gap(theme::s_4())
+                    .overflow_hidden()
+                    .children(tabs),
+            )
+            .child(
+                IconButton::new("terminal-new", Icon::Plus, "New terminal").on_click(cx.listener(
                     |this, _, _, cx| {
                         let path = this
                             .sessions
@@ -681,14 +712,23 @@ impl TerminalPanel {
                     },
                 )),
             )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(self.message.clone()),
+            )
             .when(!self.sessions.is_empty(), |strip| {
                 strip.child(
-                    Button::new("terminal-close", "Close terminal")
+                    IconButton::new("terminal-close", Icon::Trash, "Close terminal")
                         .on_click(cx.listener(|this, _, _, cx| this.close_active(cx))),
                 )
             })
             .child(
-                Button::new("terminal-hide", "Hide")
+                IconButton::new("terminal-hide", Icon::Close, "Hide (Ctrl+`)")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Hide))),
             )
     }
@@ -1024,7 +1064,8 @@ impl Render for TerminalPanel {
                     .id("terminal-screen")
                     .flex_1()
                     .min_h_0()
-                    .p_1()
+                    .px(theme::s_12())
+                    .py(theme::s_6())
                     .overflow_hidden()
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::key_down))
@@ -1037,9 +1078,10 @@ impl Render for TerminalPanel {
                     .on_scroll(cx.listener(|this, event, _, cx| this.scroll(event, cx)))
                     .when(self.sessions.is_empty(), |view| {
                         view.child(
-                            div().p_2().text_color(theme::text_muted()).child(
-                                "No terminal. “New terminal” starts a shell in this folder.",
-                            ),
+                            div()
+                                .p_2()
+                                .text_color(theme::text_muted())
+                                .child("No terminal. + starts a shell in this folder."),
                         )
                     })
                     .when(!self.sessions.is_empty(), |view| view.child(screen)),

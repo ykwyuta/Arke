@@ -102,7 +102,7 @@ A compiled dependency alone does not make its features available remotely.
 
 | Area | Current implementation | Required for native parity |
 | --- | --- | --- |
-| UI | Original GPUI backend, theme, icons, buttons, text inputs; tabs and split panes | Share the native workspace/explorer views and complete command/key bindings |
+| UI | Original GPUI backend, theme, icons and components, laid out like the desktop app: a sidebar of places and tabs (a drawer on a narrow window), a top bar with search, and a paper card with the breadcrumb path bar, icon toolbar, More menu, sortable details columns and status bar; tabs and split panes | Share the native workspace/explorer views and complete command/key bindings |
 | Directory | Native filters and eight sort columns, folder totals, image dimensions, directory watches, virtualized details/icons, shared native photo masonry and Miller columns | Entry deltas, complete grouping/column settings and the photo timeline |
 | Search | Native recursive/name/content search, export-scoped background index, indexed search, recent queries, native history ranking and live index/journal status | Remaining native search controls |
 | Operations | Native copy/move/rename/mkdir/new file/recycle/delete, batch rename, local conflict dialogs, undo/redo, drive queues, pause/cancel, full job history, ZIP creation/extraction, verification and persistent shelf | Remote conflict handling and remaining native operation controls |
@@ -118,7 +118,7 @@ be adapted into that window; the browser backend explicitly refuses a second top
 window. OS operations act on the server, not on the browser user's computer.
 
 Jobs and undo metadata are kept in memory until restart, at most 256 jobs per process.
-Tools → Job history shows every retained job. Clearing it requires no active jobs and
+More → Job history shows every retained job. Clearing it requires no active jobs and
 forgets undo/redo metadata while keeping files. Eight bounded workers use the original
 physical-drive queue; jobs sharing a drive or remote origin wait their turn.
 Directory watch leases expire after 60 seconds without client polling. There are at most 16 retained searches; clients cancel completed/superseded searches.
@@ -129,9 +129,9 @@ Shell extensions are not currently exposed.
 
 ## Embedded terminal
 
-Terminal in the toolbar, or Ctrl+`, opens a shell in the active pane's folder in a dock under
+Terminal in the sidebar, or Ctrl+`, opens a shell in the active pane's folder in a dock under
 the panes and gives it the keyboard; Ctrl+` again hides it and gives the keyboard back to the
-files. Ctrl+Shift+` or New terminal opens another shell, as a tab. The shell runs on the
+files. Ctrl+Shift+` or the dock's + opens another shell, as a tab. The shell runs on the
 **server**: `$SHELL` (else `/bin/sh`) in a Linux PTY, PowerShell 7, Windows PowerShell or
 `cmd` in a Windows ConPTY, with `TERM=xterm-256color`, and `LANG=C.UTF-8` when the server has
 no locale. Remote (SFTP/WebDAV) folders can't be opened in a terminal.

@@ -32,20 +32,20 @@ const assert = require('node:assert/strict');
     // Coordinates come from a 1440x960 capture of the actual GPUI canvas.
     const root = replies.find(reply => reply.Ok?.kind === 'listing' && reply.Ok.data.path === '/').Ok.data;
     const welcome = root.entries.findIndex(entry => entry.name === 'Welcome.txt');
-    await page.mouse.click(180, 249 + welcome * 36);
+    await page.mouse.click(400, 143 + welcome * 32);
     await page.waitForTimeout(150);
     await page.keyboard.press('Space');
     await wait(() => replies.some(reply => reply.Ok?.kind === 'preview' && reply.Ok.data.text.includes('Arke')));
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
     // Open a directory with the original GPUI double-click path.
-    await page.mouse.dblclick(150, 249, { delay: 100 });
+    await page.mouse.dblclick(400, 143, { delay: 100 });
     await wait(() => listing('/Documents', 'report2.txt'));
     await page.waitForTimeout(200);
     const latest = replies.filter(reply => reply.Ok?.kind === 'listing' && reply.Ok.data.path === '/Documents').at(-1);
     assert.deepEqual(latest.Ok.data.entries.map(entry => entry.name), ['report2.txt', 'report10.txt']);
     // Native text input and the native search parser.
-    await page.mouse.click(260, 173);
+    await page.mouse.click(720, 24);
     await page.keyboard.type('content:needle');
     await wait(() => replies.some(reply => reply.Ok?.kind === 'search' && !reply.Ok.data.searching && reply.Ok.data.entries.some(entry => entry.name === 'report10.txt')));
     // The browser file goes directly to the native service, without entering WASM memory.

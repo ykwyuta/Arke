@@ -1,7 +1,10 @@
 //! Per-item decisions are applied to the exact native scan held by the server.
 use crate::{Client, transport::Fetch};
 use arke_protocol::{Command, ConflictChoice, CopyPlan, Reply};
-use arke_ui::{components::Button, theme};
+use arke_ui::{
+    components::{Button, ButtonVariant, Segmented},
+    theme,
+};
 use gpui::{EventEmitter, Window, div, prelude::*, px};
 use std::rc::Rc;
 pub(crate) struct Resolved(pub String);
@@ -77,10 +80,19 @@ impl Render for ConflictPanel {
             .max_h(px(440.))
             .flex_shrink_0()
             .overflow_y_scroll()
-            .p_3()
+            .flex()
+            .flex_col()
+            .gap(theme::s_4())
+            .px(theme::s_16())
+            .py(theme::s_12())
             .border_b_1()
             .border_color(theme::line())
-            .child("Some destination names are already taken")
+            .child(
+                div()
+                    .text_size(theme::fs_15())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Some names are already taken here"),
+            )
             .children(
                 self.plan
                     .conflicts
@@ -90,8 +102,9 @@ impl Render for ConflictPanel {
                         div()
                             .flex()
                             .flex_wrap()
-                            .gap_2()
-                            .py_2()
+                            .items_center()
+                            .gap(theme::s_8())
+                            .py(theme::s_6())
                             .border_b_1()
                             .border_color(theme::line())
                             .child(
@@ -99,49 +112,56 @@ impl Render for ConflictPanel {
                                     .flex_1()
                                     .min_w(px(220.))
                                     .child(conflict.name.clone())
-                                    .child(format!(
-                                        "Incoming: {} bytes · Existing: {} bytes",
-                                        conflict.incoming, conflict.existing
-                                    )),
+                                    .child(
+                                        div()
+                                            .text_size(theme::fs_12())
+                                            .text_color(theme::text_muted())
+                                            .child(format!(
+                                                "Incoming {} · existing {}",
+                                                size(conflict.incoming),
+                                                size(conflict.existing)
+                                            )),
+                                    ),
                             )
-                            .children(
-                                [
-                                    (ConflictChoice::KeepBoth, "Keep both"),
-                                    (ConflictChoice::Replace, "Replace"),
-                                    (ConflictChoice::Skip, "Skip"),
-                                ]
-                                .into_iter()
-                                .map(|(choice, label)| {
-                                    Button::new(
-                                        format!("choice-{index}-{choice:?}"),
-                                        format!(
-                                            "{} {label}",
-                                            if self.choices[index] == choice {
-                                                "[x]"
-                                            } else {
-                                                "[ ]"
-                                            }
-                                        ),
-                                    )
-                                    .disabled(
-                                        self.busy
-                                            || (choice == ConflictChoice::Replace
-                                                && !conflict.replaceable),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| this.choose(index, choice, cx),
-                                    ))
-                                }),
+                            .child(
+                                Segmented::new().children(
+                                    [
+                                        (ConflictChoice::KeepBoth, "Keep both"),
+                                        (ConflictChoice::Replace, "Replace"),
+                                        (ConflictChoice::Skip, "Skip"),
+                                    ]
+                                    .into_iter()
+                                    .map(|(choice, label)| {
+                                        let usable = !self.busy
+                                            && (choice != ConflictChoice::Replace
+                                                || conflict.replaceable);
+                                        crate::sheet::choice(
+                                            format!("choice-{index}-{choice:?}"),
+                                            label,
+                                            self.choices[index] == choice,
+                                        )
+                                        .when(!usable, |c| c.opacity(0.5))
+                                        .when(
+                                            usable,
+                                            |c| {
+                                                c.on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.choose(index, choice, cx);
+                                                }))
+                                            },
+                                        )
+                                    }),
+                                ),
                             )
                     }),
             )
             .child(
                 div()
                     .flex()
-                    .gap_2()
-                    .py_2()
+                    .gap(theme::s_6())
+                    .pt(theme::s_8())
                     .child(
                         Button::new("apply-copy", "Apply choices")
+                            .variant(ButtonVariant::Primary)
                             .disabled(self.busy)
                             .on_click(cx.listener(|this, _, _, cx| this.submit(true, cx))),
                     )
@@ -153,4 +173,9 @@ impl Render for ConflictPanel {
             )
             .child(self.message.clone())
     }
+}
+
+/// A byte count as the file list shows it.
+fn size(bytes: u64) -> String {
+    crate::browser::format_size(bytes)
 }

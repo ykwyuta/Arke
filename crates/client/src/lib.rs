@@ -16,6 +16,8 @@ mod media;
 #[cfg(target_family = "wasm")]
 mod preview;
 #[cfg(target_family = "wasm")]
+mod sheet;
+#[cfg(target_family = "wasm")]
 mod terminal;
 pub mod terminal_core;
 #[cfg(target_family = "wasm")]
@@ -71,7 +73,10 @@ mod tests {
     use super::*;
     struct WrongId;
     impl Transport for WrongId {
-        #[expect(clippy::unused_async_trait_impl, reason = "a test double of an async trait")]
+        #[expect(
+            clippy::unused_async_trait_impl,
+            reason = "a test double of an async trait"
+        )]
         async fn send(&self, request: Request) -> Result<Response, Failure> {
             Ok(Response {
                 version: VERSION,

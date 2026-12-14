@@ -78,10 +78,10 @@ const has = (name, text) => fs.existsSync(file(name)) && fs.readFileSync(file(na
     // Selecting with the mouse and Ctrl+Shift+C copies what is shown.
     await page.keyboard.type('clear; echo select-me-please\n');
     await page.waitForTimeout(600);
-    const top = 585 + 9;
-    await page.mouse.move(6, top);
+    const top = 638;
+    await page.mouse.move(264, top);
     await page.mouse.down();
-    await page.mouse.move(80, top, { steps: 5 });
+    await page.mouse.move(340, top, { steps: 5 });
     await page.mouse.up();
     await page.keyboard.press('Control+Shift+c');
     await page.waitForTimeout(300);
@@ -115,6 +115,7 @@ const has = (name, text) => fs.existsSync(file(name)) && fs.readFileSync(file(na
     await page.waitForTimeout(500);
     assert.ok(!fs.existsSync(file('hidden.txt')));
     assert.deepEqual(errors, []);
+    console.log('Terminal checks passed: typing, Ctrl+C, Japanese, history, vi, paste, selection, resize, reload and hiding.');
   } finally {
     await browser.close();
   }

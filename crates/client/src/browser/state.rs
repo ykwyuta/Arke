@@ -1,36 +1,9 @@
 //! Workspace persistence and view controls, backed by the native service.
 use super::*;
 use arke_protocol::{SavedTab, SavedWorkspace, SortColumn, ViewMode};
+use arke_ui::components::{ButtonVariant, Checkbox, Segmented};
 
 impl Browser {
-    pub(super) fn tab_views(&self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
-        self.tabs
-            .iter()
-            .enumerate()
-            .map(|(i, tab)| {
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .gap_1()
-                    .child(
-                        Button::new(("tab", i), tab.panes[0].listing.path.clone()).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.tab = i;
-                                this.active = 0;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        Button::new(("close-tab", i), "×")
-                            .disabled(self.tabs.len() == 1)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_tab(i, window, cx);
-                            })),
-                    )
-            })
-            .collect()
-    }
     pub(super) fn restore_state(&self, window: &Window, cx: &mut Context<Self>) {
         let handle = window.window_handle();
         let remote = Rc::clone(&self.remote);
@@ -85,50 +58,6 @@ impl Browser {
             }
         })
         .detach();
-    }
-    fn history_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .child(
-                Button::new(
-                    "visit-history",
-                    if self.preferences.visit_history == arke_protocol::HistoryMode::Remember {
-                        "Remember opened files: on"
-                    } else {
-                        "Remember opened files: off"
-                    },
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.preferences.visit_history =
-                        if this.preferences.visit_history == arke_protocol::HistoryMode::Remember {
-                            arke_protocol::HistoryMode::Disabled
-                        } else {
-                            arke_protocol::HistoryMode::Remember
-                        };
-                    this.save_state(cx);
-                    cx.notify();
-                })),
-            )
-            .child(
-                Button::new("forget-visits", "Clear opened-file history").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        let remote = Rc::clone(&this.remote);
-                        cx.spawn(async move |this, cx| {
-                            let reply = remote.execute(Command::ForgetVisits).await;
-                            let _ = this.update(cx, |this, cx| {
-                                this.message = match reply {
-                                    Err(error) => error.message,
-                                    _ => "Opened-file history cleared".into(),
-                                };
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-                    },
-                )),
-            )
     }
     fn session(&self) -> Vec<SavedTab> {
         self.tabs
@@ -266,7 +195,7 @@ impl Browser {
         self.save_state(cx);
         cx.notify();
     }
-    fn change_view(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn change_view(&mut self, cx: &mut Context<Self>) {
         for pane in 0..2 {
             self.load(self.tab, pane, cx);
         }
@@ -274,228 +203,258 @@ impl Browser {
         cx.notify();
     }
 
-    fn mode_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
-        div().flex().flex_wrap().gap_1().children(
-            [
-                ViewMode::Details,
-                ViewMode::Icons,
-                ViewMode::Photos,
-                ViewMode::Columns,
-            ]
-            .into_iter()
-            .map(|mode| {
-                Button::new(format!("view-{mode:?}"), format!("{mode:?}"))
-                    .disabled(mode == self.preferences.view.mode)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.preferences.view.mode = mode;
-                        this.change_view(cx);
-                    }))
+    /// The settings sheet: the view of the files, search, tabs and history.
+    pub(super) fn view_panel(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        crate::sheet::sheet(
+            "view-panel",
+            "Settings",
+            cx.listener(|this, _, _, cx| {
+                this.panel = None;
+                cx.notify();
             }),
         )
+        .child(self.layout_row(cx))
+        .child(self.sort_row(cx))
+        .child(self.files_row(cx))
+        .child(self.search_row(cx))
+        .when(!self.preferences.history.is_empty(), |sheet| {
+            sheet.child(self.recent_searches(cx))
+        })
+        .child(self.tabs_row(cx))
+        .child(self.history_row(cx))
     }
 
-    fn sort_controls(cx: &mut Context<Self>) -> gpui::Div {
-        div().flex().flex_wrap().gap_1().children(
-            [
-                SortColumn::Name,
-                SortColumn::Modified,
-                SortColumn::Type,
-                SortColumn::Size,
-                SortColumn::Created,
-                SortColumn::Extension,
-                SortColumn::Attributes,
-                SortColumn::Dimensions,
-            ]
-            .into_iter()
-            .map(|sort| {
-                Button::new(format!("sort-{sort:?}"), format!("Sort: {sort:?}")).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        if this.preferences.view.sort == sort {
-                            this.preferences.view.ascending = !this.preferences.view.ascending;
-                        } else {
-                            this.preferences.view.sort = sort;
-                            this.preferences.view.ascending = matches!(
-                                sort,
-                                SortColumn::Name
-                                    | SortColumn::Type
-                                    | SortColumn::Extension
-                                    | SortColumn::Attributes
-                            );
-                        }
-                        this.change_view(cx);
+    fn layout_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let current = self.preferences.view.mode;
+        crate::sheet::sheet_row("Layout").child(
+            crate::sheet::row_controls().child(
+                Segmented::new().children(
+                    [
+                        (ViewMode::Details, "Details"),
+                        (ViewMode::Icons, "Icons"),
+                        (ViewMode::Photos, "Photos"),
+                        (ViewMode::Columns, "Columns"),
+                    ]
+                    .into_iter()
+                    .map(|(mode, name)| {
+                        crate::sheet::choice(format!("view-{mode:?}"), name, mode == current)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.preferences.view.mode = mode;
+                                this.change_view(cx);
+                            }))
                     }),
-                )
-            }),
+                ),
+            ),
         )
     }
 
-    fn workspace_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .child(
-                Button::new(
-                    "hidden",
-                    if self.preferences.view.hidden {
-                        "Hide hidden files"
-                    } else {
-                        "Show hidden files"
-                    },
+    fn sort_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let view = &self.preferences.view;
+        let current = view.sort;
+        crate::sheet::sheet_row("Sort by").child(
+            crate::sheet::row_controls()
+                .child(
+                    Segmented::new().children(
+                        [
+                            (SortColumn::Name, "Name"),
+                            (SortColumn::Modified, "Modified"),
+                            (SortColumn::Created, "Created"),
+                            (SortColumn::Size, "Size"),
+                            (SortColumn::Type, "Type"),
+                            (SortColumn::Extension, "Extension"),
+                            (SortColumn::Dimensions, "Dimensions"),
+                            (SortColumn::Attributes, "Attributes"),
+                        ]
+                        .into_iter()
+                        .map(|(sort, name)| {
+                            crate::sheet::choice(format!("sort-{sort:?}"), name, sort == current)
+                                .on_click(cx.listener(move |this, _, _, cx| this.sort_by(sort, cx)))
+                        }),
+                    ),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.preferences.view.hidden = !this.preferences.view.hidden;
-                    this.change_view(cx);
-                })),
-            )
-            .child(
-                Button::new("favorite", "Favorite this folder").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        let path = this.tabs[this.tab].panes[this.active].listing.path.clone();
-                        if !this.preferences.favorites.contains(&path) {
-                            this.preferences.favorites.push(path);
-                        }
-                        this.save_state(cx);
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                Button::new("save-workspace", "Save workspace")
-                    .on_click(cx.listener(|this, _, _, cx| this.workspace_save(cx))),
-            )
-            .child(
-                Button::new("indexed", "Indexed search").on_click(cx.listener(|this, _, _, cx| {
-                    this.indexed = !this.indexed;
-                    this.load(this.tab, this.active, cx);
-                    cx.notify();
-                })),
-            )
-            .child(
-                Button::new("rebuild-index", "Rebuild index").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        let remote = Rc::clone(&this.remote);
-                        cx.spawn(async move |_, _| {
-                            let _ = remote.execute(Command::RebuildIndex).await;
-                        })
-                        .detach();
-                    },
-                )),
-            )
+                .child(
+                    Segmented::new()
+                        .child(
+                            crate::sheet::choice("sort-ascending", "Ascending", view.ascending)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.preferences.view.ascending = true;
+                                    this.change_view(cx);
+                                })),
+                        )
+                        .child(
+                            crate::sheet::choice("sort-descending", "Descending", !view.ascending)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.preferences.view.ascending = false;
+                                    this.change_view(cx);
+                                })),
+                        ),
+                ),
+        )
     }
+
+    fn files_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let toggle = cx.listener(|this, on: &bool, _, cx| {
+            this.preferences.view.hidden = *on;
+            this.change_view(cx);
+        });
+        crate::sheet::sheet_row("Files").child(
+            crate::sheet::row_controls().child(
+                Checkbox::new("hidden", "Show hidden files", self.preferences.view.hidden)
+                    .on_toggle(move |on, window, cx| toggle(&on, window, cx)),
+            ),
+        )
+    }
+
+    fn search_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let toggle = cx.listener(|this, on: &bool, _, cx| {
+            this.indexed = *on;
+            this.load(this.tab, this.active, cx);
+            cx.notify();
+        });
+        let status = self.index_status.as_ref().map(|status| {
+            format!(
+                "{} searchable · {} scanned{}{}{}",
+                status.count.unwrap_or(0),
+                status.scanned,
+                if status.source == arke_protocol::IndexSource::Journal {
+                    " · live journal"
+                } else {
+                    ""
+                },
+                if status.building { " · building" } else { "" },
+                if status.partial {
+                    " · partial watch coverage"
+                } else {
+                    ""
+                }
+            )
+        });
+        crate::sheet::sheet_row("Search").child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(theme::s_4())
+                .child(
+                    crate::sheet::row_controls()
+                        .child(
+                            Checkbox::new("indexed", "Search the index", self.indexed)
+                                .on_toggle(move |on, window, cx| toggle(&on, window, cx)),
+                        )
+                        .child(Button::new("rebuild-index", "Rebuild index").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                let remote = Rc::clone(&this.remote);
+                                cx.spawn(async move |_, _| {
+                                    let _ = remote.execute(Command::RebuildIndex).await;
+                                })
+                                .detach();
+                            }),
+                        )),
+                )
+                .children(status.map(crate::sheet::note)),
+        )
+    }
+
     fn recent_searches(&self, cx: &mut Context<Self>) -> gpui::Div {
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .children(
-                self.preferences
-                    .history
-                    .iter()
-                    .take(12)
-                    .enumerate()
-                    .map(|(index, query)| {
+        crate::sheet::sheet_row("Recent searches").child(
+            crate::sheet::row_controls()
+                .children(self.preferences.history.iter().take(12).enumerate().map(
+                    |(index, query)| {
                         let query = query.clone();
-                        Button::new(("recent-search", index), query.clone()).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                        Button::new(("recent-search", index), query.clone())
+                            .variant(ButtonVariant::Subtle)
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tabs[this.tab].panes[this.active]
                                     .search_input
                                     .update(cx, |input, cx| input.set_text(query.clone(), cx));
                                 this.load(this.tab, this.active, cx);
-                            },
-                        ))
-                    }),
-            )
-            .when(!self.preferences.history.is_empty(), |view| {
-                view.child(
-                    Button::new("clear-searches", "Clear recent searches").on_click(cx.listener(
+                            }))
+                    },
+                ))
+                .child(Button::new("clear-searches", "Clear").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.preferences.history.clear();
+                        this.save_state(cx);
+                        cx.notify();
+                    },
+                ))),
+        )
+    }
+
+    fn tabs_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let workspaces = self.preferences.workspaces.clone();
+        crate::sheet::sheet_row("Tabs and workspaces").child(
+            crate::sheet::row_controls()
+                .child(
+                    Button::new("duplicate-tab", "Duplicate tab")
+                        .disabled(self.tabs.len() >= 64)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.duplicate_tab(window, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("reopen-tab", "Reopen closed tab")
+                        .disabled(self.closed_tabs.is_empty() || self.tabs.len() >= 64)
+                        .on_click(cx.listener(|this, _, window, cx| this.reopen_tab(window, cx))),
+                )
+                .child(
+                    Button::new("save-workspace", "Save workspace…")
+                        .on_click(cx.listener(|this, _, _, cx| this.workspace_save(cx))),
+                )
+                .children(
+                    workspaces
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, workspace)| {
+                            Button::new(("workspace", index), workspace.name)
+                                .variant(ButtonVariant::Subtle)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.restore_tabs(workspace.tabs.clone(), window, cx);
+                                    this.save_state(cx);
+                                }))
+                        }),
+                ),
+        )
+    }
+
+    fn history_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let toggle = cx.listener(|this, on: &bool, _, cx| {
+            this.preferences.visit_history = if *on {
+                arke_protocol::HistoryMode::Remember
+            } else {
+                arke_protocol::HistoryMode::Disabled
+            };
+            this.save_state(cx);
+            cx.notify();
+        });
+        crate::sheet::sheet_row("Opened files").child(
+            crate::sheet::row_controls()
+                .child(
+                    Checkbox::new(
+                        "visit-history",
+                        "Remember opened files",
+                        self.preferences.visit_history == arke_protocol::HistoryMode::Remember,
+                    )
+                    .on_toggle(move |on, window, cx| toggle(&on, window, cx)),
+                )
+                .child(
+                    Button::new("forget-visits", "Clear history").on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.preferences.history.clear();
-                            this.save_state(cx);
-                            cx.notify();
+                            let remote = Rc::clone(&this.remote);
+                            cx.spawn(async move |this, cx| {
+                                let reply = remote.execute(Command::ForgetVisits).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.message = match reply {
+                                        Err(error) => error.message,
+                                        _ => "Opened-file history cleared".into(),
+                                    };
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
                         },
                     )),
-                )
-            })
-    }
-    pub(super) fn view_panel(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let favorites = self.preferences.favorites.clone();
-        let workspaces = self.preferences.workspaces.clone();
-        div()
-            .id("view-panel")
-            .max_h(px(300.))
-            .flex_shrink_0()
-            .overflow_y_scroll()
-            .p_3()
-            .border_b_1()
-            .border_color(theme::line())
-            .child(self.mode_controls(cx))
-            .child(Self::sort_controls(cx))
-            .child(self.workspace_controls(cx))
-            .child(self.recent_searches(cx))
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(
-                        Button::new("duplicate-tab", "Duplicate tab")
-                            .disabled(self.tabs.len() >= 64)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.duplicate_tab(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("reopen-tab", "Reopen closed tab")
-                            .disabled(self.closed_tabs.is_empty() || self.tabs.len() >= 64)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.reopen_tab(window, cx)),
-                            ),
-                    ),
-            )
-            .child(div().flex().flex_wrap().gap_1().children(
-                favorites.into_iter().enumerate().map(|(index, path)| {
-                    Button::new(("favorite", index), path.clone()).on_click(
-                        cx.listener(move |this, _, _, cx| this.navigate(path.clone(), true, cx)),
-                    )
-                }),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(
-                        workspaces
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, workspace)| {
-                                Button::new(("workspace", index), workspace.name).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.restore_tabs(workspace.tabs.clone(), window, cx);
-                                        this.save_state(cx);
-                                    }),
-                                )
-                            }),
-                    ),
-            )
-            .child(self.history_controls(cx))
-            .when_some(self.index_status.as_ref(), |view, status| {
-                view.child(format!(
-                    "Index: {} searchable · {} scanned{}{}{}",
-                    status.count.unwrap_or(0),
-                    status.scanned,
-                    if status.source == arke_protocol::IndexSource::Journal {
-                        " · live journal"
-                    } else {
-                        ""
-                    },
-                    if status.building { " · building" } else { "" },
-                    if status.partial {
-                        " · partial watch coverage"
-                    } else {
-                        ""
-                    }
-                ))
-            })
+                ),
+        )
     }
 }

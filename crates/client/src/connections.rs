@@ -1,16 +1,22 @@
 //! The connection manager uses the original hub's credential and host-key decisions.
 use crate::{Client, transport::Fetch};
 use arke_protocol::{Command, Connect, Connection, HostKeyChallenge, RemoteCommand, Reply};
+use arke_ui::assets::Icon;
 use arke_ui::{
-    components::Button,
+    components::{Button, ButtonVariant, Checkbox, IconButton, field},
     text_input::{InputEvent, TextInput},
     theme,
 };
 use gpui::{Entity, EventEmitter, Subscription, Window, div, prelude::*};
 use std::rc::Rc;
 
-/// A validated saved location was opened.
-pub(crate) struct Opened(pub Connection);
+/// What the panel asks of the browser.
+pub(crate) enum ConnectionEvent {
+    /// A validated saved location was opened.
+    Opened(Connection),
+    /// The panel's close button.
+    Closed,
+}
 pub(crate) struct ConnectionPanel {
     remote: Rc<Client<Fetch>>,
     label: Entity<TextInput>,
@@ -25,7 +31,7 @@ pub(crate) struct ConnectionPanel {
     message: String,
     _subscriptions: Vec<Subscription>,
 }
-impl EventEmitter<Opened> for ConnectionPanel {}
+impl EventEmitter<ConnectionEvent> for ConnectionPanel {}
 
 impl ConnectionPanel {
     pub(crate) fn new(
@@ -33,14 +39,11 @@ impl ConnectionPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let label = cx.new(|cx| TextInput::new("Connection name", cx));
+        let label = cx.new(|cx| TextInput::new("My server", cx));
         let url = cx.new(|cx| TextInput::new("sftp://user@host/folder or https://host/dav/", cx));
-        let username = cx.new(|cx| TextInput::new("User name (optional when included in URL)", cx));
+        let username = cx.new(|cx| TextInput::new("Optional when the address has it", cx));
         let password = cx.new(|cx| {
-            let mut input = TextInput::new(
-                "Password / passphrase (empty: saved credential or SSH agent)",
-                cx,
-            );
+            let mut input = TextInput::new("Empty: a saved credential or the SSH agent", cx);
             input.set_masked(true, cx);
             input
         });
@@ -118,7 +121,7 @@ impl ConnectionPanel {
                         this.password.update(cx, |input, cx| input.set_text("", cx));
                         this.message = "Connected".into();
                         this.refresh(cx);
-                        cx.emit(Opened(connection));
+                        cx.emit(ConnectionEvent::Opened(connection));
                     }
                     Ok(Reply::HostKey(key)) => {
                         this.pending = Some(key);
@@ -198,28 +201,38 @@ impl ConnectionPanel {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme::line())
-                    .py_2()
+                    .gap(theme::s_6())
+                    .px(theme::s_8())
+                    .py(theme::s_6())
+                    .rounded(theme::r_8())
+                    .hover(|row| row.bg(theme::wash()))
+                    .child(div().size(theme::s_8()).flex_none().rounded_full().bg(
+                        if entry.connected {
+                            gpui::rgb(0x0034_a853)
+                        } else {
+                            theme::text_subtle()
+                        },
+                    ))
                     .child(
                         div()
                             .flex_1()
-                            .min_w(gpui::px(240.))
+                            .min_w(gpui::px(200.))
                             .overflow_hidden()
                             .child(entry.label.clone())
                             .child(
                                 div()
+                                    .text_size(theme::fs_12())
                                     .text_color(theme::text_muted())
                                     .child(entry.url.clone()),
                             ),
                     )
                     .child(
                         Button::new(("open-remote", id), "Open")
+                            .variant(ButtonVariant::Primary)
                             .disabled(!entry.connected)
-                            .on_click(
-                                cx.listener(move |_, _, _, cx| cx.emit(Opened(open.clone()))),
-                            ),
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(ConnectionEvent::Opened(open.clone()));
+                            })),
                     )
                     .child(
                         Button::new(("edit-remote", id), "Edit / reconnect")
@@ -233,9 +246,11 @@ impl ConnectionPanel {
                             })),
                     )
                     .child(
-                        Button::new(("remove-remote", id), "Remove").on_click(cx.listener(
-                            move |this, _, _, cx| this.manage(RemoteCommand::Remove { id }, cx),
-                        )),
+                        IconButton::new(("remove-remote", id), Icon::Trash, "Remove")
+                            .danger(true)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.manage(RemoteCommand::Remove { id }, cx);
+                            })),
                     )
             })
             .collect()
@@ -244,39 +259,32 @@ impl ConnectionPanel {
 
 impl ConnectionPanel {
     fn controls(&self, cx: &mut Context<Self>) -> gpui::Div {
-        div()
-            .flex()
-            .flex_wrap()
-            .flex_shrink_0()
-            .gap_2()
+        let http = cx.listener(|this, on: &bool, _, cx| {
+            this.allow_http = *on;
+            cx.notify();
+        });
+        let remember = cx.listener(|this, on: &bool, _, cx| {
+            this.remember = *on;
+            cx.notify();
+        });
+        crate::sheet::row_controls()
             .child(
-                Button::new(
+                Checkbox::new(
                     "allow-http",
-                    if self.allow_http {
-                        "[x] HTTP credentials allowed (unencrypted)"
-                    } else {
-                        "[ ] Allow HTTP credentials (unencrypted)"
-                    },
+                    "Allow credentials over plain HTTP",
+                    self.allow_http,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.allow_http = !this.allow_http;
-                    cx.notify();
-                })),
+                .on_toggle(move |on, window, cx| http(&on, window, cx)),
             )
             .child(
-                Button::new(
+                Checkbox::new(
                     "remember-credentials",
-                    if self.remember {
-                        "[x] Remember in server OS keychain"
-                    } else {
-                        "[ ] Remember in server OS keychain"
-                    },
+                    "Remember in the server's keychain",
+                    self.remember,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.remember = !this.remember;
-                    cx.notify();
-                })),
+                .on_toggle(move |on, window, cx| remember(&on, window, cx)),
             )
+            .child(div().flex_1())
             .child(
                 Button::new(
                     "connect",
@@ -286,58 +294,106 @@ impl ConnectionPanel {
                         "Connect"
                     },
                 )
+                .variant(ButtonVariant::Primary)
                 .disabled(self.busy)
                 .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
             )
     }
 
     fn key_confirmation(&self, key: &HostKeyChallenge, cx: &mut Context<Self>) -> gpui::Div {
-        div().flex().flex_col().flex_shrink_0().gap_2().p_3().border_1().border_color(theme::line())
-            .when(key.changed, |view| view.child("HOST KEY CHANGED: compare this fingerprint with the server administrator before continuing."))
-            .child(format!("{} · {}", key.host, key.algorithm))
-            .child(key.fingerprint.clone())
-            .child(div().flex().flex_wrap().gap_2()
-                .child(Button::new("trust-host-key", "Trust this key and reconnect")
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.confirm_key(true, cx))))
-                .child(Button::new("reject-host-key", "Cancel")
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.confirm_key(false, cx)))))
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(theme::s_6())
+            .p(theme::s_12())
+            .max_w(gpui::px(760.))
+            .rounded(theme::r_8())
+            .bg(theme::wash())
+            .border_1()
+            .border_color(theme::line())
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(if key.changed {
+                        "The server's host key has CHANGED"
+                    } else {
+                        "Trust this server?"
+                    }),
+            )
+            .when(key.changed, |view| {
+                view.child(
+                    "Compare this fingerprint with the server's administrator before continuing.",
+                )
+            })
+            .child(
+                div()
+                    .text_color(theme::text_muted())
+                    .child(format!("{} · {}", key.host, key.algorithm)),
+            )
+            .child(
+                div()
+                    .font_family(theme::mono_font())
+                    .text_size(theme::fs_13())
+                    .child(key.fingerprint.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(theme::s_6())
+                    .child(
+                        Button::new("trust-host-key", "Trust this key and reconnect")
+                            .variant(ButtonVariant::Primary)
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm_key(true, cx))),
+                    )
+                    .child(
+                        Button::new("reject-host-key", "Cancel")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm_key(false, cx))),
+                    ),
+            )
     }
 }
 
 impl Render for ConnectionPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = (window.bounds().size.height * 0.5).min(gpui::px(480.));
-        div()
-            .id("connections-panel")
-            .h(height)
-            .flex_shrink_0()
-            .overflow_y_scroll()
-            .border_b_1()
-            .border_color(theme::line())
-            .child(
+        let labelled = |label: &'static str, input: &Entity<TextInput>| {
+            crate::sheet::sheet_row(label).child(div().flex_1().child(field(input, window, cx)))
+        };
+        let form = div()
+            .flex()
+            .flex_col()
+            .gap(theme::s_8())
+            .max_w(gpui::px(760.))
+            .child(labelled("Name", &self.label))
+            .child(labelled("Address", &self.url))
+            .child(labelled("User name", &self.username))
+            .child(labelled("Password", &self.password))
+            .child(crate::sheet::sheet_row("").child(self.controls(cx)));
+        crate::sheet::sheet(
+            "connections-panel",
+            "SFTP and WebDAV connections",
+            cx.listener(|_, _, _, cx| cx.emit(ConnectionEvent::Closed)),
+        )
+        .max_h((window.bounds().size.height * 0.6).min(gpui::px(560.)))
+        .child(form)
+        .when_some(self.pending.as_ref(), |view, key| {
+            view.child(self.key_confirmation(key, cx))
+        })
+        .when(!self.message.is_empty(), |view| {
+            view.child(crate::sheet::note(self.message.clone()))
+        })
+        .when(!self.entries.is_empty(), |view| {
+            view.child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .p_3()
-                    .child(
-                        div()
-                            .text_size(gpui::px(18.))
-                            .child("SFTP / WebDAV connections"),
-                    )
-                    .child(self.label.clone())
-                    .child(self.url.clone())
-                    .child(self.username.clone())
-                    .child(self.password.clone())
-                    .child(self.controls(cx))
-                    .when_some(self.pending.as_ref(), |view, key| {
-                        view.child(self.key_confirmation(key, cx))
-                    })
-                    .child(self.message.clone())
-                    .children(self.saved(cx)),
+                    .pt(theme::s_8())
+                    .text_size(theme::fs_13())
+                    .text_color(theme::text_muted())
+                    .child("Saved locations"),
             )
+        })
+        .children(self.saved(cx))
     }
 }

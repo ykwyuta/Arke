@@ -117,45 +117,72 @@ impl Browser {
         let image = self.thumbnail(entry, cx);
         let photo = self.preferences.view.mode == arke_protocol::ViewMode::Photos;
         let selected = self.tabs[tab].panes[index].selected.contains(&entry.path);
+        let picture = image.map(|image| {
+            gpui::img(image)
+                .when(photo, |view| view.size_full().rounded(theme::r_4()))
+                .when(!photo, |view| view.max_w(px(112.)).max_h(px(84.)))
+                .object_fit(if photo {
+                    gpui::ObjectFit::Cover
+                } else {
+                    gpui::ObjectFit::Contain
+                })
+        });
+        let shown = picture.is_some();
+        let glyph = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(photo, |view| view.flex_1().w_full())
+            .when(!photo, |view| view.h(px(84.)))
+            .child(chrome::kind_icon(
+                entry.category,
+                px(if photo { 40. } else { 56. }),
+            ));
+        let name = div()
+            .w_full()
+            .px(theme::s_4())
+            .text_size(theme::fs_13())
+            .text_center()
+            .line_clamp(2)
+            .overflow_hidden()
+            .child(entry.name.to_string());
         div()
             .id(("tile", position))
             .flex_1()
             .min_w_0()
             .h_full()
-            .when(!photo, Styled::p_2)
-            .relative()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_1()
+            .p(if photo { theme::s_2() } else { theme::s_4() })
             .cursor_pointer()
-            .when(selected, |view| view.bg(theme::selection()))
-            .child(if let Some(image) = image {
-                gpui::img(image)
-                    .when(photo, Styled::size_full)
-                    .when(!photo, |view| view.w(px(120.)).h(px(108.)))
-                    .object_fit(gpui::ObjectFit::Contain)
-                    .into_any_element()
-            } else {
-                svg()
-                    .path(if entry.directory {
-                        Icon::FolderFront.path()
-                    } else {
-                        Icon::PageLine.path()
-                    })
-                    .size_10()
-                    .text_color(theme::text_muted())
-                    .into_any_element()
-            })
             .child(
                 div()
-                    .w_full()
-                    .overflow_hidden()
-                    .when(photo, |view| {
-                        view.absolute().bottom_0().left_0().bg(theme::wash()).px_1()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .rounded(if photo { theme::r_4() } else { theme::r_8() })
+                    .when(photo && !shown, |view| view.bg(theme::wash()))
+                    .when(!photo, |view| {
+                        view.justify_center().gap(theme::s_6()).p(theme::s_8())
                     })
-                    .child(entry.name.to_string()),
+                    .when(selected && !photo, |view| view.bg(theme::selection()))
+                    .when(selected && photo, |view| {
+                        view.border_2().border_color(theme::signal())
+                    })
+                    .when(!selected && !photo, |view| {
+                        view.hover(|view| view.bg(theme::wash()))
+                    })
+                    .when(!selected && photo, |view| {
+                        view.hover(|view| view.opacity(0.9))
+                    })
+                    .map(|view| match picture {
+                        Some(picture) => view.child(picture),
+                        None => view.child(glyph),
+                    })
+                    .when(!photo || !shown, |view| {
+                        view.child(name.when(photo, |name| {
+                            name.pb(theme::s_6()).text_color(theme::text_muted())
+                        }))
+                    }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
@@ -179,19 +206,22 @@ impl Browser {
                 cx.notify();
             }))
     }
+    /// How many tiles of about 132 px fit across a pane: the window less the sidebar, halved
+    /// when split.
     pub(super) fn grid_columns(&self, window: &Window) -> usize {
-        let width = if self.tabs[self.tab].split && window.bounds().size.width >= px(800.) {
-            window.bounds().size.width / 2.
-        } else {
-            window.bounds().size.width
-        };
-        if width < px(500.) {
-            2
-        } else if width < px(850.) {
-            3
-        } else {
-            6
+        let window = f32::from(window.bounds().size.width);
+        let wide = window >= 800.;
+        let mut width = if wide { window - 260. } else { window - 24. };
+        if self.tabs[self.tab].split && wide {
+            width /= 2.;
         }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to a few columns"
+        )]
+        let columns = (width / 132.).floor().clamp(2., 16.) as usize;
+        columns
     }
     pub(super) fn grid_view(
         &self,
@@ -202,6 +232,11 @@ impl Browser {
         let columns = self.grid_columns(window);
         let listing = Rc::clone(&self.tabs[self.tab].panes[index].listing);
         let rows = listing.entries.len().div_ceil(columns);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a handful of columns, exact in f32"
+        )]
+        let share = 1. / columns as f32;
         let tab = self.tab;
         div().id(("grid-view", index)).flex_1().min_h_0().child(
             uniform_list(
@@ -210,7 +245,7 @@ impl Browser {
                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                     range
                         .map(|row| {
-                            div().flex().h(px(156.)).children(
+                            div().flex().w_full().h(px(156.)).children(
                                 (row * columns..((row + 1) * columns).min(listing.entries.len()))
                                     .map(|position| {
                                         this.tile(
@@ -220,6 +255,8 @@ impl Browser {
                                             &listing.entries[position],
                                             cx,
                                         )
+                                        .flex_none()
+                                        .w(gpui::relative(share))
                                     }),
                             )
                         })

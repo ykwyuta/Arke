@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use arke_protocol::{Command, Entry, JobState, Listing, Operation, Reply};
 use arke_ui::assets::{Assets, Icon};
-use arke_ui::components::Button;
+use arke_ui::components::{Button, ButtonVariant};
 use arke_ui::text_input::{self, InputEvent, TextInput};
 use arke_ui::theme;
 use gpui::{
@@ -18,6 +18,8 @@ use wasm_bindgen::prelude::*;
 
 use crate::{Client, transport::Fetch};
 
+mod chrome;
+pub(crate) use chrome::format_size;
 mod keys;
 mod live;
 mod photos;
@@ -30,6 +32,7 @@ mod views;
 enum Panel {
     View,
     Tools,
+    Shelf,
     Jobs,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,6 +70,8 @@ struct Pane {
     recursive: bool,
     path_input: Entity<TextInput>,
     search_input: Entity<TextInput>,
+    /// The path bar shows the path box instead of the folders.
+    editing_path: bool,
 }
 
 struct Tab {
@@ -114,6 +119,14 @@ struct Browser {
     queue_state: QueueState,
     properties: Option<arke_protocol::Properties>,
     indexed: bool,
+    /// The window's width at the last render, which decides the columns shown.
+    width: gpui::Pixels,
+    /// On a narrow window the sidebar is a drawer over the files.
+    drawer: Drawer,
+    /// Where the Tools menu opens: under the button that opened it.
+    menu_at: gpui::Point<gpui::Pixels>,
+    /// The names of saved remote locations, by the first segment of their paths.
+    remote_names: std::collections::HashMap<String, String>,
     index_status: Option<arke_protocol::IndexStatus>,
     upload_picker: Option<UploadPicker>,
     terminal: Option<terminal::TerminalDock>,
@@ -170,12 +183,17 @@ impl Browser {
             queue_state: QueueState::Running,
             properties: None,
             indexed: false,
+            width: px(1280.),
+            drawer: Drawer::Closed,
+            menu_at: gpui::Point::default(),
+            remote_names: std::collections::HashMap::new(),
             index_status: None,
             upload_picker: Self::make_upload_picker(cx),
             terminal: None,
         };
         browser.add_tab(window, cx);
         browser.restore_state(window, cx);
+        browser.load_remote_names(cx);
         browser.restore_terminals(cx);
         browser.poll(cx);
         browser
@@ -222,8 +240,7 @@ impl Browser {
                 input.set_text("/", cx);
                 input
             });
-            let search_input =
-                cx.new(|cx| TextInput::new("Search with Arke syntax: ext:pdf, size:>1mb…", cx));
+            let search_input = cx.new(|cx| TextInput::new("Search (Ctrl+F)", cx));
             self.subscriptions.push(cx.subscribe_in(
                 &path_input,
                 window,
@@ -231,6 +248,7 @@ impl Browser {
                     if matches!(event, InputEvent::Confirm) {
                         this.tab = tab;
                         this.active = pane;
+                        this.tabs[tab].panes[pane].editing_path = false;
                         let path = input.read(cx).text().to_owned();
                         this.navigate(path, true, cx);
                     }
@@ -273,6 +291,7 @@ impl Browser {
                 recursive: false,
                 path_input,
                 search_input,
+                editing_path: false,
             }
         });
         self.tabs.push(Tab {
@@ -389,7 +408,7 @@ impl Browser {
                             .insert(state.listing.path.clone(), Rc::clone(&state.listing));
                         let path = state.listing.path.clone();
                         if this.tab == tab && this.active == pane {
-                            this.message = format!("{} items", state.listing.entries.len());
+                            this.message.clear();
                         }
                         this.watch(tab, pane, path.clone(), cx);
                         if this.preferences.view.mode == arke_protocol::ViewMode::Columns {
@@ -474,7 +493,9 @@ impl Browser {
         if remember {
             self.record_visit(path.clone(), cx);
         }
+        self.drawer = Drawer::Closed;
         let pane = &mut self.tabs[self.tab].panes[self.active];
+        pane.editing_path = false;
         Rc::make_mut(&mut pane.listing).path.clone_from(&path);
         Rc::make_mut(&mut pane.listing).entries.clear();
         pane.selected.clear();
@@ -801,50 +822,78 @@ impl Browser {
             || pane.recursive
             || pane.search_input.read(cx).text().contains("content:");
         let chosen = pane.selected.contains(&item.path);
+        let muted = |text: String| {
+            div()
+                .px(theme::s_8())
+                .flex_none()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(theme::text_muted())
+                .child(text)
+        };
         div()
             .id(("file", row))
             .w_full()
-            .flex()
-            .items_center()
-            .h_9()
-            .px_4()
-            .gap_3()
+            .h(theme::h_row())
+            .px(theme::list_inset())
+            .py(theme::row_wash_inset())
             .cursor_pointer()
-            .when(chosen, |row| row.bg(theme::selection()))
-            .hover(|row| row.bg(theme::wash()))
-            .child(
-                svg()
-                    .path(if item.directory {
-                        Icon::FolderFront.path()
-                    } else {
-                        Icon::PageLine.path()
-                    })
-                    .size_5()
-                    .text_color(theme::text_muted()),
-            )
             .child(
                 div()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(item.name.to_string())
-                    .when(search_result, |view| {
-                        view.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme::text_muted())
-                                .child(item.path.clone()),
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .pl(theme::s_8())
+                    .rounded(theme::r_row())
+                    .when(chosen, |row| row.bg(theme::selection()))
+                    .when(!chosen, |row| row.hover(|row| row.bg(theme::wash())))
+                    .child(chrome::kind_icon(item.category, theme::icon()))
+                    .child(
+                        chrome::name_column(div())
+                            .px(theme::s_8())
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(item.name.to_string()),
+                            )
+                            .when(search_result, |view| {
+                                view.child(
+                                    div()
+                                        .text_size(theme::fs_11())
+                                        .text_color(theme::text_subtle())
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(item.path.clone()),
+                                )
+                            }),
+                    )
+                    .when(!self.compact(), |row| {
+                        row.child(
+                            muted(item.modified.map_or_else(String::new, chrome::format_time))
+                                .w(theme::col_modified()),
                         )
-                    }),
-            )
-            .child(
-                div()
-                    .w_24()
-                    .text_color(theme::text_muted())
-                    .child(if item.directory {
-                        "—".into()
-                    } else {
-                        format!("{} B", item.size)
-                    }),
+                    })
+                    .child(
+                        muted(if item.directory {
+                            String::new()
+                        } else {
+                            chrome::format_size(item.size)
+                        })
+                        .w(theme::col_size())
+                        .flex()
+                        .justify_end(),
+                    )
+                    .when(!self.compact(), |row| {
+                        row.child(muted(chrome::type_label(&item)).w(theme::col_type()))
+                    })
+                    .child(div().flex_1()),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
@@ -872,6 +921,7 @@ impl Browser {
         let pane = &self.tabs[self.tab].panes[index];
         let listing = Rc::clone(&pane.listing);
         let tab = self.tab;
+        let details = self.preferences.view.mode == arke_protocol::ViewMode::Details;
         div()
             .id(("pane", index))
             .flex()
@@ -879,8 +929,9 @@ impl Browser {
             .flex_1()
             .min_w_0()
             .h_full()
-            .border_l_1()
-            .border_color(theme::line())
+            .when(index == 1, |pane| {
+                pane.border_l_1().border_color(theme::line())
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -888,46 +939,8 @@ impl Browser {
                     cx.notify();
                 }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .p_2()
-                    .child(Button::new(("back", index), "←").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.active = index;
-                            this.history(-1, cx);
-                        },
-                    )))
-                    .child(Button::new(("forward", index), "→").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.active = index;
-                            this.history(1, cx);
-                        },
-                    )))
-                    .child(Button::new(("up", index), "↑").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.active = index;
-                            let path = parent(&this.tabs[this.tab].panes[index].listing.path);
-                            this.navigate(path, true, cx);
-                        },
-                    )))
-                    .child(div().flex_1().child(pane.path_input.clone()))
-                    .child(Button::new(("refresh", index), "↻").on_click(
-                        cx.listener(move |this, _, _, cx| this.load(this.tab, index, cx)),
-                    )),
-            )
-            .child(div().px_3().pb_2().child(pane.search_input.clone()))
-            .child(
-                div()
-                    .flex()
-                    .px_4()
-                    .py_2()
-                    .text_color(theme::text_muted())
-                    .child(div().flex_1().child("Name"))
-                    .child(div().w_24().child("Size")),
-            )
+            .child(self.pane_bar(index, window, cx))
+            .when(details, |pane| pane.child(self.column_header(cx)))
             .child(match self.preferences.view.mode {
                 arke_protocol::ViewMode::Photos => {
                     self.photo_view(index, window, cx).into_any_element()
@@ -949,6 +962,7 @@ impl Browser {
                 .flex_1()
                 .into_any_element(),
             })
+            .child(self.status_line(index))
     }
 
     fn copy(&mut self, moving: bool, cx: &mut Context<Self>) {
@@ -1005,70 +1019,61 @@ impl Browser {
             self.open(item, cx);
         }
     }
-    fn file_tools(&self, cx: &mut Context<Self>) -> Vec<Button> {
-        let count = self.tabs[self.tab].panes[self.active].selected.len();
-        vec![
-            Button::new("mkdir", "New folder")
-                .icon(Icon::FolderPlus)
-                .on_click(cx.listener(|this, _, _, cx| this.prompt("mkdir", cx))),
-            Button::new("upload", "Upload")
-                .disabled(self.upload_picker.is_none())
-                .on_click(cx.listener(|this, _, _, _| {
-                    if let Some(picker) = &this.upload_picker {
-                        picker.input.click();
-                    }
-                })),
-            Button::new("download", "Download")
-                .disabled(count == 0)
-                .on_click(cx.listener(|this, _, _, _| this.download())),
-            Button::new("copy", "Copy")
-                .disabled(count == 0)
-                .on_click(cx.listener(|this, _, _, cx| this.copy(false, cx))),
-            Button::new("cut", "Cut")
-                .disabled(count == 0)
-                .on_click(cx.listener(|this, _, _, cx| this.copy(true, cx))),
-            Button::new("paste", "Paste")
-                .disabled(self.clipboard.is_none())
-                .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
-            Button::new("rename", "Rename")
-                .disabled(count == 0)
-                .on_click(cx.listener(|this, _, _, cx| this.prompt("rename", cx))),
-            Button::new(
-                "recycle",
-                if self.tabs[self.tab].panes[self.active]
-                    .listing
-                    .path
-                    .starts_with("remote://")
-                {
-                    "Delete"
-                } else {
-                    "Recycle"
-                },
-            )
-            .disabled(count == 0)
-            .on_click(cx.listener(|this, _, _, cx| this.recycle(cx))),
-            Button::new("preview", "Quick Look")
-                .disabled(count != 1)
-                .on_click(cx.listener(|this, _, _, cx| this.preview_selected(cx))),
-        ]
+    /// The panels open over the list: settings, tools, jobs, properties, connections, conflicts.
+    fn open_panels(&self, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .max_h(px(420.))
+            .when(self.panel == Some(Panel::View), |view| {
+                view.child(self.view_panel(cx))
+            })
+            .when(self.panel == Some(Panel::Shelf), |view| {
+                view.child(self.shelf_panel(cx))
+            })
+            .when(self.panel == Some(Panel::Jobs), |view| {
+                view.child(self.history_panel(cx))
+            })
+            .when_some(self.properties.as_ref(), |view, properties| {
+                view.child(Self::properties_panel(properties, cx))
+            })
+            .when_some(self.connections.clone(), gpui::ParentElement::child)
+            .when_some(self.conflicts.clone(), gpui::ParentElement::child)
     }
+
     fn preview_view(
         panel: Entity<crate::preview::PreviewPane>,
+        narrow: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         div()
             .id("preview")
             .flex()
             .flex_col()
-            .h(px(420.))
-            .flex_shrink_0()
-            .overflow_y_scroll()
-            .p_4()
-            .border_t_1()
+            .flex_none()
+            .map(|view| {
+                if narrow {
+                    view.h(px(420.)).border_t_1()
+                } else {
+                    view.w(px(420.)).h_full().border_l_1()
+                }
+            })
             .border_color(theme::line())
+            .overflow_y_scroll()
+            .p(theme::s_16())
+            .gap(theme::s_8())
             .child(
-                Button::new("close-preview", "Close preview")
+                div().flex().justify_end().child(
+                    arke_ui::components::IconButton::new(
+                        "close-preview",
+                        Icon::Close,
+                        "Close preview",
+                    )
+                    .size(arke_ui::components::IconButtonSize::Medium)
+                    .tooltip(chrome::tip("Close preview (Esc)"))
                     .on_click(cx.listener(|this, _, _, cx| this.close_preview(cx))),
+                ),
             )
             .child(panel)
     }
@@ -1085,8 +1090,11 @@ impl Browser {
         let panel = cx.new(|cx| crate::connections::ConnectionPanel::new(remote, window, cx));
         self.connection_events = Some(cx.subscribe(
             &panel,
-            |this, _, event: &crate::connections::Opened, cx| {
-                this.navigate(event.0.path.clone(), true, cx);
+            |this, _, event: &crate::connections::ConnectionEvent, cx| {
+                if let crate::connections::ConnectionEvent::Opened(connection) = event {
+                    this.name_remotes(std::slice::from_ref(connection));
+                    this.navigate(connection.path.clone(), true, cx);
+                }
                 this.connections = None;
                 this.connection_events = None;
                 cx.notify();
@@ -1096,104 +1104,94 @@ impl Browser {
         cx.notify();
     }
 
-    fn view_tools(&self, cx: &mut Context<Self>) -> Vec<Button> {
-        vec![
-            Button::new("connections", "Connections")
-                .on_click(cx.listener(|this, _, window, cx| this.show_connections(window, cx))),
-            Button::new(
-                "recursive",
-                if self.tabs[self.tab].panes[self.active].recursive {
-                    "Search: subfolders"
-                } else {
-                    "Search: this folder"
-                },
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                let pane = &mut this.tabs[this.tab].panes[this.active];
-                pane.recursive = !pane.recursive;
-                this.load(this.tab, this.active, cx);
-                cx.notify();
-            })),
-            Button::new("terminal", "Terminal")
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
-            Button::new("split", "Split").on_click(cx.listener(|this, _, _, cx| {
-                this.tabs[this.tab].split = !this.tabs[this.tab].split;
-                this.active = 0;
-                this.save_state(cx);
-                cx.notify();
-            })),
-            Button::new("tools", "Tools").on_click(cx.listener(|this, _, _, cx| {
-                this.panel = if this.panel == Some(Panel::Tools) {
-                    None
-                } else {
-                    Some(Panel::Tools)
-                };
-                cx.notify();
-            })),
-            Button::new("view-options", "View & workspace").on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.panel = if this.panel == Some(Panel::View) {
-                        None
-                    } else {
-                        Some(Panel::View)
-                    };
-                    cx.notify();
-                },
-            )),
-            Button::new("theme", "Theme").on_click(cx.listener(|this, _, _, cx| {
-                this.dark = !this.dark;
-                theme::set_dark(this.dark);
-                this.save_state(cx);
-                cx.notify();
-            })),
-        ]
-    }
-    fn job_views(&self, count: usize, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+    /// The newest `count` jobs, or with `running` only those still queued or running: a line
+    /// each with what it does, how far it got, and Undo, Redo or Cancel.
+    fn job_views(&self, count: usize, running: bool, cx: &mut Context<Self>) -> Vec<gpui::Div> {
         self.jobs
             .iter()
             .rev()
+            .filter(|job| !running || matches!(job.state, JobState::Queued | JobState::Running))
             .take(count)
             .map(|job| {
                 let id = job.id;
+                let active = matches!(job.state, JobState::Queued | JobState::Running);
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "a progress bar's fraction needs no exact count"
+                )]
+                let fraction = if job.total == 0 {
+                    0.
+                } else {
+                    (job.done as f32 / job.total as f32).clamp(0., 1.)
+                };
+                let state = match job.state {
+                    JobState::Queued => "Waiting".to_owned(),
+                    JobState::Running => format!("{} of {}", job.done, job.total),
+                    _ => job
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| format!("{:?}", job.state)),
+                };
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .gap_3()
-                    .px_4()
-                    .py_1()
-                    .child(format!(
-                        "#{id} {} · {:?} · {} / {} · {}",
-                        job.label,
-                        job.state,
-                        job.done,
-                        job.total,
-                        job.error.as_deref().unwrap_or("")
-                    ))
+                    .gap(theme::s_8())
+                    .px(theme::list_inset())
+                    .py(theme::s_4())
+                    .text_size(theme::fs_13())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(job.label.clone()),
+                    )
+                    .when(active, |row| row.child(progress_bar(fraction)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(if job.error.is_some() {
+                                theme::danger()
+                            } else {
+                                theme::text_muted()
+                            })
+                            .child(state),
+                    )
                     .when(job.can_redo, |row| {
-                        row.child(Button::new(("redo", id), "Redo").on_click(cx.listener(
-                            move |this, _, _, cx| this.operate(Operation::Redo { job: id }, cx),
-                        )))
+                        row.child(
+                            Button::new(("redo", id), "Redo")
+                                .variant(ButtonVariant::Subtle)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.operate(Operation::Redo { job: id }, cx);
+                                })),
+                        )
                     })
                     .when(job.can_undo, |row| {
-                        row.child(Button::new(("undo", id), "Undo").on_click(cx.listener(
-                            move |this, _, _, cx| this.operate(Operation::Undo { job: id }, cx),
-                        )))
+                        row.child(
+                            Button::new(("undo", id), "Undo")
+                                .variant(ButtonVariant::Subtle)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.operate(Operation::Undo { job: id }, cx);
+                                })),
+                        )
                     })
-                    .when(
-                        matches!(job.state, JobState::Queued | JobState::Running),
-                        |row| {
-                            row.child(Button::new(("cancel", id), "Cancel").on_click(cx.listener(
-                                move |this, _, _, cx| {
+                    .when(active, |row| {
+                        row.child(
+                            Button::new(("cancel", id), "Cancel")
+                                .variant(ButtonVariant::Subtle)
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     let remote = Rc::clone(&this.remote);
                                     cx.spawn(async move |_, _| {
                                         let _ =
                                             remote.execute(Command::CancelJob { job: id }).await;
                                     })
                                     .detach();
-                                },
-                            )))
-                        },
-                    )
+                                })),
+                        )
+                    })
             })
             .collect()
     }
@@ -1246,89 +1244,131 @@ impl Browser {
     }
 }
 
+impl Browser {
+    /// Remembers the names of saved locations, for tabs and the path bar.
+    fn name_remotes(&mut self, connections: &[arke_protocol::Connection]) {
+        for connection in connections {
+            if let Some(root) = connection
+                .path
+                .strip_prefix("remote://")
+                .and_then(|rest| rest.split('/').find(|part| !part.is_empty()))
+            {
+                self.remote_names
+                    .insert(root.to_owned(), connection.label.clone());
+            }
+        }
+    }
+
+    /// Asks the service for the saved locations' names.
+    fn load_remote_names(&self, cx: &mut Context<Self>) {
+        let remote = Rc::clone(&self.remote);
+        cx.spawn(async move |this, cx| {
+            let reply = remote
+                .execute(Command::Remote(arke_protocol::RemoteCommand::List))
+                .await;
+            if let Ok(Reply::Connections(connections)) = reply {
+                let _ = this.update(cx, |this, cx| {
+                    this.name_remotes(&connections);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The name of a folder for a tab or a breadcrumb: a saved location's own name for its root.
+    fn folder_name(&self, path: &str) -> String {
+        let name = chrome::leaf(path);
+        let root = path
+            .strip_prefix("remote://")
+            .map(|rest| rest.trim_end_matches('/'));
+        match root {
+            Some(root) if !root.contains('/') => {
+                self.remote_names.get(root).cloned().unwrap_or(name)
+            }
+            _ => name,
+        }
+    }
+}
+
+/// A thin bar filled to `fraction` (0 to 1) in the accent.
+fn progress_bar(fraction: f32) -> gpui::Div {
+    div()
+        .w(px(120.))
+        .h(px(4.))
+        .flex_none()
+        .rounded_full()
+        .bg(theme::wash_strong())
+        .child(
+            div()
+                .h_full()
+                .w(px(120. * fraction))
+                .rounded_full()
+                .bg(theme::signal()),
+        )
+}
+
+/// Whether the sidebar drawer of a narrow window is pulled out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drawer {
+    Closed,
+    Open,
+}
+
+impl Browser {
+    /// Too narrow for the date and type columns.
+    fn compact(&self) -> bool {
+        self.width < px(560.)
+    }
+}
+
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = self.tab_views(cx);
+        // The path box goes back to the folders once it loses the keyboard.
+        for pane in &mut self.tabs[self.tab].panes {
+            if pane.editing_path && !pane.path_input.read(cx).focus_handle(cx).is_focused(window) {
+                pane.editing_path = false;
+            }
+        }
+        let narrow = window.bounds().size.width < px(800.);
+        self.width = window.bounds().size.width;
         let split = self.tabs[self.tab].split;
-        let mut content = div()
+        let mut panes = div()
             .flex()
-            .when(window.bounds().size.width < px(800.), |view| {
-                view.flex_col()
-            })
-            .size_full()
+            .when(narrow, gpui::Styled::flex_col)
+            .flex_1()
+            .min_w_0()
             .min_h_0()
             .child(self.pane_view(0, window, cx));
         if split {
-            content = content.child(self.pane_view(1, window, cx));
+            panes = panes.child(self.pane_view(1, window, cx));
         }
-        let toolbar = div()
+        let content = div()
             .flex()
-            .flex_wrap()
-            .gap_1()
-            .p_2()
-            .border_b_1()
-            .border_color(theme::line())
-            .children(self.file_tools(cx))
-            .children(self.view_tools(cx));
-        div()
-            .size_full()
+            .when(narrow, gpui::Styled::flex_col)
+            .flex_1()
+            .min_h_0()
+            .child(panes)
+            .when_some(self.preview.clone(), |view, panel| {
+                view.child(Self::preview_view(panel, narrow, cx))
+            });
+        let open_panels = self.open_panels(cx);
+        let gap = theme::paper_gap();
+        let paper = div()
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h_0()
+            .mr(gap)
+            .mb(gap)
+            .when(narrow, |paper| paper.ml(gap))
+            .rounded(theme::r_paper())
             .bg(theme::paper())
-            .text_color(theme::text())
-            .text_size(px(14.))
-            .font_family(theme::default_ui_font())
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .p_3()
-                    .gap_3()
-                    .child("Arke")
-                    .child(Button::new("source", "Source").on_click(|_, _, _| {
-                        if let Some(window) = web_sys::window() {
-                            let source = option_env!("ARKE_WEB_SOURCE_URL").unwrap_or(
-                                "https://github.com/ykwyuta/Arke/tree/feat/web-interface",
-                            );
-                            let _ = window.open_with_url_and_target(source, "_blank");
-                        }
-                    }))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("new-tab", "+ Tab")
-                            .on_click(cx.listener(|this, _, window, cx| this.add_tab(window, cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .id("tab-bar")
-                    .flex()
-                    .gap_1()
-                    .px_2()
-                    .overflow_x_scroll()
-                    .children(tabs),
-            )
-            .child(toolbar)
-            .when(self.panel == Some(Panel::View), |view| {
-                view.child(self.view_panel(cx))
-            })
-            .when(self.panel == Some(Panel::Tools), |view| {
-                view.child(self.tools_panel(cx))
-            })
-            .when(self.panel == Some(Panel::Jobs), |view| {
-                view.child(self.history_panel(cx))
-            })
-            .when_some(self.properties.as_ref(), |view, properties| {
-                view.child(Self::properties_panel(properties, cx))
-            })
-            .when_some(self.connections.clone(), gpui::ParentElement::child)
-            .when_some(self.conflicts.clone(), gpui::ParentElement::child)
+            .border_1()
+            .border_color(theme::line())
+            .overflow_hidden()
+            .child(open_panels)
             .child(content)
-            .when_some(self.preview.clone(), |view, panel| {
-                view.child(Self::preview_view(panel, cx))
-            })
             .when_some(
                 self.terminal
                     .as_ref()
@@ -1336,15 +1376,52 @@ impl Render for Browser {
                     .map(|dock| dock.panel.clone()),
                 gpui::ParentElement::child,
             )
+            .when(!self.message.is_empty(), |paper| {
+                paper.child(
+                    div()
+                        .flex_none()
+                        .px(theme::list_inset())
+                        .py(theme::s_6())
+                        .border_t_1()
+                        .border_color(theme::line())
+                        .text_size(theme::fs_13())
+                        .text_color(theme::text_muted())
+                        .child(self.message.clone()),
+                )
+            })
+            .children(self.job_views(4, true, cx));
+        let drawer = narrow && self.drawer == Drawer::Open;
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .bg(theme::frame())
+            .text_color(theme::text())
+            .text_size(theme::fs_14())
+            .font_family(theme::default_ui_font())
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .when(!narrow, |view| view.child(self.sidebar(cx)))
             .child(
                 div()
-                    .px_4()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(theme::line())
-                    .child(self.message.clone()),
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.top_bar(window, cx))
+                    .child(paper),
             )
-            .children(self.job_views(4, cx))
+            .when(drawer, |view| view.child(self.drawer_view(cx)))
+            .when(self.panel == Some(Panel::Tools), |view| {
+                view.child(gpui::deferred(
+                    gpui::anchored()
+                        .position(self.menu_at + gpui::point(px(16.), px(18.)))
+                        .anchor(gpui::Anchor::TopRight)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(self.tools_menu(cx)),
+                ))
+            })
     }
 }
 

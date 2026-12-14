@@ -13,7 +13,11 @@ impl Browser {
         if control {
             match key {
                 "l" | "f" => {
-                    let pane = &self.tabs[self.tab].panes[self.active];
+                    let pane = &mut self.tabs[self.tab].panes[self.active];
+                    if key == "l" {
+                        // The breadcrumbs give way to the typed path.
+                        pane.editing_path = true;
+                    }
                     let input = if key == "l" {
                         &pane.path_input
                     } else {
